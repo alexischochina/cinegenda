@@ -27,7 +27,6 @@ const heading = computed(() => props.year === null
     ? 'Top 10 Letterboxd — pas encore vus'
     : `Top 10 Letterboxd ${props.year} — pas encore vus`);
 
-const letterboxdUrl = (movieId) => `https://letterboxd.com/tmdb/${movieId}/`;
 const fmtRating = (v) => v == null ? '—' : v.toFixed(1);
 
 // Bande scrollable native + flèches (voir useHorizontalStrip).
@@ -49,7 +48,7 @@ const { stripEl, atStart, atEnd, nudge, updateEdges } =
 
         <ul v-if="top.length" ref="stripEl" role="list" class="strip" @scroll.passive="updateEdges">
             <li v-for="(f, i) in top" :key="f.id" class="cell">
-                <a :href="letterboxdUrl(f.movie_id)" target="_blank" rel="noopener" class="cardlink">
+                <a :href="letterboxdFilmUrl(f.movie_id)" target="_blank" rel="noopener" class="cardlink">
                     <div class="poster">
                         <NuxtImg v-if="posterUrl(f.poster_path)" :src="posterUrl(f.poster_path)" alt=""
                                  class="img" loading="lazy" />
@@ -60,7 +59,7 @@ const { stripEl, atStart, atEnd, nudge, updateEdges } =
                             <span class="val">{{ fmtRating(ratingOf(f)) }}</span>
                         </span>
                     </div>
-                    <div class="title">{{ f.title }}</div>
+                    <div class="title">{{ f.title }}<span class="sr"> (nouvel onglet)</span></div>
                 </a>
             </li>
         </ul>
@@ -166,6 +165,8 @@ const { stripEl, atStart, atEnd, nudge, updateEdges } =
         -webkit-box-orient: vertical;
         overflow: hidden;
         @include card-title;
+
+        > .sr { @include srOnly; }
     }
 
     > .none {

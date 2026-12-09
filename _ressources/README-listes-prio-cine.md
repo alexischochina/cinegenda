@@ -97,7 +97,7 @@ Séances ou Événements a relevé l'horizon entier.
   le composable. Avant, `movies` restait sur l'ancienne valeur jusqu'au rechargement. Conséquence
   voulue : les effets sont **immédiats** — avec un filtre « Envie de voir » actif, une ligne passée en
   « vu » disparaît tout de suite, et le rail se met à jour sans rechargement.
-- **`reconcilePrio` est attendue** dans `getMovies`, **avant** `recheckUpcomingCinema` : celle-ci
+- **`reconcilePrio` est attendue** dans `getMovies`, **avant** `recheckUpcomingReleases` : celle-ci
   réassigne `movies` depuis une copie prise avant son `await`, et effacerait des transferts appliqués
   entre-temps.
 - **Listes partagées** : `useSharedLists` énumère ses colonnes et ne lit pas `prio` — l'étoile ne sort

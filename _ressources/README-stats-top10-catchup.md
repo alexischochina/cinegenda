@@ -43,7 +43,7 @@ Plan source : [`plans/2608031000-stats-top10-letterboxd-et-liste-rattrapage.md`]
   `letterboxd_rating_at`) : pas de scraping à chaque render.
 - **Refresh** : `refreshLetterboxdRatings(year)` ne tourne qu'à l'ouverture de l'onglet Stats (watch
   sur `viewMode`/`selectedYear`), throttlé à 8 requêtes concurrentes, et **skip les notes fraîches**
-  (< 7 j). Un seul réassign de `movies.value` (pattern `recheckUpcomingCinema`).
+  (< 7 j). Un seul réassign de `movies.value` (pattern `recheckUpcomingReleases`).
 - **Fallback de tri** : quand la note Letterboxd manque (scrape échoué / film sans fiche), on trie et
   affiche sur `tmdb_vote` (`vote_average` TMDB, /10 ramené sur /5), déjà fetché via `/full` (coût nul).
   Le Top 10 reste donc toujours triable même si le scrape casse. Note fallback affichée sans étoile,

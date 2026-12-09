@@ -28,6 +28,16 @@
 //  17. `userIdOf`           — l'identifiant du compte connecté, `sub` et non `id` (app/utils/currentUser.js)
 //  18. `isCompleteDateInput` — quelle saisie de date est enregistrable (app/utils/movieDate.js)
 //  19. `prioCine`           — qui entre en Prio ciné, dans quel ordre, où il va en sortant (app/utils/prioCine.js)
+//  20. `releaseRules`       — semaines, fenêtre, fraîcheur, ressorties, streaming direct (shared/utils/releaseRules.js)
+//  21. `releaseMatch`       — quel film TMDB correspond à une carte de l'agenda Allociné (server/utils/releaseMatch.js)
+//  22. `parseAgendaCards`   — lecture d'une page agenda Allociné (server/utils/allocineAgenda.js)
+//  23. `releases`           — jours, doublons, « dans ma liste », jour ouvert (app/utils/releases.js)
+//  24. `calendarRowFromMeta` — ligne `calendar` d'un film ajouté (app/utils/calendarRow.js)
+//  25. `needsDateRecheck`   — quels films revérifier chez TMDB au chargement (app/utils/movieDate.js)
+//  26. `resolveFrenchReleaseDate` — date enregistrée à l'ajout, plateformes comprises (server/utils/tmdbDates.js)
+//  27. `autocompletePath`   — une barre oblique ne doit pas faire 404 chez Allociné (server/utils/allocine.js)
+//  28. `letterboxdPeopleMap` — liens Letterboxd des réalisateurs et acteurs de l'agenda (shared/utils/letterboxdFilm.js)
+//  29. `releaseWeekNeedsRefresh` — quelles semaines relever, relevés partiels compris (shared/utils/releaseRules.js)
 //
 // Sort en code 1 au premier échec, pour être branchable sur un hook ou une CI.
 
@@ -44,7 +54,8 @@ import {
 // l'intérieur de ses fonctions réseau, jamais au chargement du module. Les deux fonctions importées ici
 // sont pures et s'importent donc telles quelles, sans monter Nuxt. Même arrangement que `tmdbDates.js`
 // côté backfill.
-import { showtimeEventLabels, isPreviewShowtime } from '../server/utils/allocine.js';
+import { showtimeEventLabels, isPreviewShowtime, autocompletePath } from '../server/utils/allocine.js';
+import { resolveFrenchReleaseDate } from '../server/utils/tmdbDates.js';
 import { isDulacVenue, isMk2Venue, isKnownExhibitorVenue } from '../shared/utils/exhibitorVenues.js';
 import { playingWithin, horizonVerdict, sourceLooksAlive } from '../app/utils/inTheaters.js';
 import { matchingSlugs, parseDulacEvent, dulacEventDetail } from '../server/utils/dulac.js';
@@ -65,11 +76,25 @@ import { userIdOf } from '../app/utils/currentUser.js';
 import { hasDatedEventFrom, isSeanceFilm, isFreshRelease } from '../shared/utils/seanceScope.js';
 import { parseLocalDate, daysBetween } from '../app/utils/localDate.js';
 import { directorLinks, letterboxdPersonSlug } from '../app/utils/movieHelpers.js';
-import { parseLetterboxdFilm, isLetterboxdDirectorUrl } from '../shared/utils/letterboxdFilm.js';
+import { parseLetterboxdFilm, isLetterboxdDirectorUrl, isLetterboxdPersonUrl, parseLetterboxdCast, letterboxdPeopleMap, hasLetterboxdFilmData, personKey } from '../shared/utils/letterboxdFilm.js';
 import { bestSearchMatch, closestToToday } from '../app/utils/movieSearch.js';
 import { matchesFilters, blockingFilters } from '../app/utils/movieFilters.js';
 import { isFullyVisible } from '../app/utils/viewport.js';
-import { isCompleteDateInput, dayMonthShort } from '../app/utils/movieDate.js';
+import { isCompleteDateInput, dayMonthShort, needsDateRecheck } from '../app/utils/movieDate.js';
+import {
+    releaseWeekOf, releaseWindowWeeks, isWithinReleaseWindow, releaseWeekTtl, isReleaseWeekFresh,
+    releaseFactsOf, isReRelease, platformOfNote, directStreamingRelease, mergeWeekPayload,
+    RELEASES_FRESH_NEAR, RELEASES_FRESH_FAR, RELEASES_FRESH_MID, isIsoDay, STREAMING_PLATFORMS, daysBetweenIso,
+    releaseWeekNeedsRefresh, isPartialPayload, RELEASES_RETRY_AFTER, isClaimAlive, isPendingPayload, RELEASES_CLAIM_TTL,
+    RELEASES_CRON_EVERY, RELEASES_NEAR_WEEKS, RELEASES_WEEKS_BEFORE, RELEASES_WEEKS_AFTER, addDays,
+} from '../shared/utils/releaseRules.js';
+import {
+    releaseDays, isDocumentary, withoutDocumentaries, ownedKeys, isOwned, isBlankRow, isLocked, filterByList, ownedFirst, ownedRank, emptyMessage, initialDay, currentWeekDay, toStripDays,
+    platformLabel, platformMedia, focusWeek, refreshOrder,
+} from '../app/utils/releases.js';
+import { calendarRowFromMeta } from '../app/utils/calendarRow.js';
+import { rankTmdbCandidates, isTmdbMatch, pickTmdbMatch } from '../server/utils/releaseMatch.js';
+import { parseAgendaCards } from '../server/utils/allocineAgenda.js';
 import { canAddToPrio, sortPrio, prioCandidates, prioExitPatch, returnToTheatersPatch, prioAnnouncement, prioDateLabel } from '../app/utils/prioCine.js';
 
 // --- Auto-imports simulés ------------------------------------------------------------------------
@@ -85,6 +110,12 @@ globalThis.lastWednesday = lastWednesday;            // ← server/utils/showtim
 globalThis.hasDatedEventFrom = hasDatedEventFrom;
 // Idem pour `directorLinks` (app/utils/movieHelpers.js), qui revalide les URL stockées.
 globalThis.isLetterboxdDirectorUrl = isLetterboxdDirectorUrl;    // ← app/utils/seanceEvents.js
+globalThis.releaseWeekOf = releaseWeekOf;            // ← app/utils/releases.js
+globalThis.isIsoDay = isIsoDay;
+globalThis.STREAMING_PLATFORMS = STREAMING_PLATFORMS;
+globalThis.daysBetweenIso = daysBetweenIso;
+globalThis.isWithinReleaseWindow = isWithinReleaseWindow;
+globalThis.personKey = personKey;                    // ← server/utils/releaseMatch.js
 
 let pass = 0, fail = 0;
 
@@ -1669,6 +1700,462 @@ console.log('\n\x1b[1mprioCine — qui entre, dans quel ordre, et où il va en s
     t('annonce d\'ajout', prioAnnouncement('Anora', true), '« Anora » ajouté aux prios ciné');
     t('annonce de retrait', prioAnnouncement('Anora', false), '« Anora » retiré des prios ciné');
     t('titre absent → phrase sans guillemets vides', prioAnnouncement(null, true), 'Film ajouté aux prios ciné');
+}
+
+// --- 20. Agenda des sorties : règles partagées -------------------------------------------------
+console.log('\n\x1b[1mreleaseRules — semaines, fraîcheur, ressorties, streaming direct\x1b[0m');
+{
+    t('mercredi → lui-même', releaseWeekOf('2027-01-13'), '2027-01-13');
+    t('mardi → mercredi de la veille de semaine', releaseWeekOf('2027-01-19'), '2027-01-13');
+    t('jeudi 31/12 → mercredi 30/12', releaseWeekOf('2026-12-31'), '2026-12-30');
+    t('semaine à cheval sur deux mois', releaseWeekOf('2027-03-02'), '2027-02-24');
+    t('dimanche du passage à l\'heure d\'été', releaseWeekOf('2027-03-28'), '2027-03-24');
+    t('dimanche du passage à l\'heure d\'hiver', releaseWeekOf('2026-10-25'), '2026-10-21');
+
+    const win = releaseWindowWeeks('2026-12-06');
+    t('fenêtre : 1 semaine avant + courante + 52 après', win.length, 54);
+    t('fenêtre : bornes', [win[0], win[1], win[53]], ['2026-11-25', '2026-12-02', '2027-12-01']);
+    t('fenêtre : que des mercredis', win.every(w => releaseWeekOf(w) === w), true);
+    t('dans la fenêtre', ['2026-11-25', '2027-12-01'].map(w => isWithinReleaseWindow(w, '2026-12-06')), [true, true]);
+    t('hors fenêtre, pas un mercredi, illisible',
+        ['2026-11-18', '2027-12-08', '2026-12-03', 'n/a', null].map(w => isWithinReleaseWindow(w, '2026-12-06')),
+        [false, false, false, false, false]);
+
+    const today = '2026-12-06';
+    t('TTL : semaine passée → long', releaseWeekTtl('2026-11-25', today), RELEASES_FRESH_FAR);
+    t('TTL : semaine courante → court', releaseWeekTtl('2026-12-02', today), RELEASES_FRESH_NEAR);
+    t('TTL : +4 → court, +5 et +8 → intermédiaire, +9 → long',
+        [releaseWeekTtl('2026-12-30', today), releaseWeekTtl('2027-01-06', today), releaseWeekTtl('2027-01-27', today), releaseWeekTtl('2027-02-03', today)],
+        [RELEASES_FRESH_NEAR, RELEASES_FRESH_MID, RELEASES_FRESH_MID, RELEASES_FRESH_FAR]);
+
+    const at = new Date(2026, 11, 6, 10).getTime();
+    const ago = (h) => new Date(at - h * 3600 * 1000).toISOString();
+    t('proche relevée il y a 1 h → fraîche', isReleaseWeekFresh(ago(1), '2026-12-09', at), true);
+    t('proche relevée il y a 13 h → périmée', isReleaseWeekFresh(ago(13), '2026-12-09', at), false);
+    t('lointaine relevée il y a 2 jours → fraîche', isReleaseWeekFresh(ago(48), '2027-06-02', at), true);
+    t('lointaine relevée il y a 4 jours → périmée', isReleaseWeekFresh(ago(96), '2027-06-02', at), false);
+    t('jamais relevée → périmée', [isReleaseWeekFresh(null, '2026-12-09', at), isReleaseWeekFresh('n/a', '2026-12-09', at)], [false, false]);
+    t('jugée au prochain passage (+12 h) → à refaire', isReleaseWeekFresh(ago(1), '2026-12-09', at + 12 * 3600 * 1000), false);
+
+    const rd = (...entries) => ({ results: Object.entries(entries.reduce((acc, [c, type, day, note = '']) => {
+        (acc[c] ??= []).push({ type, release_date: `${day}T00:00:00.000Z`, note });
+        return acc;
+    }, {})).map(([iso_3166_1, release_dates]) => ({ iso_3166_1, release_dates })) });
+
+    t('faits : festivals exclus de la salle FR, première sortie tous pays',
+        releaseFactsOf(rd(['FR', 1, '2026-10-10'], ['FR', 3, '2027-01-27'], ['BE', 3, '2026-12-02'], ['US', 4, '2026-09-01'])),
+        { frTheatrical: ['2027-01-27'], firstRelease: '2026-10-10' });
+    t('faits : sans dates', releaseFactsOf(null), { frTheatrical: [], firstRelease: null });
+
+    t('La La Land (sortie FR 2017) → ressortie',
+        isReRelease({ frTheatrical: ['2017-01-25'], firstRelease: '2016-08-31' }, '2026-12-09'), true);
+    t('Jean Cocteau (Venise 2024, sortie FR 2027) → nouveauté',
+        isReRelease({ frTheatrical: [], firstRelease: '2024-08-29' }, '2027-01-13'), false);
+    t('date FR postérieure à la semaine (Le Faux Soir) → nouveauté',
+        isReRelease({ frTheatrical: ['2027-01-27'], firstRelease: '2026-09-11' }, '2027-01-13'), false);
+    t('date FR 20 jours avant → tolérée',
+        isReRelease({ frTheatrical: ['2026-11-19'], firstRelease: '2026-11-19' }, '2026-12-09'), false);
+    t('date FR 35 jours avant (Godzilla Minus Color) → ressortie',
+        isReRelease({ frTheatrical: ['2026-11-04'], firstRelease: '2026-11-03' }, '2026-12-09'), true);
+    t('film de 2020 jamais sorti en France → trop ancien',
+        isReRelease({ frTheatrical: [], firstRelease: '2020-10-08' }, '2026-12-09'), true);
+    t('pile 48 mois → gardé, la veille → écarté',
+        [isReRelease({ frTheatrical: [], firstRelease: '2022-12-09' }, '2026-12-09'),
+            isReRelease({ frTheatrical: [], firstRelease: '2022-12-08' }, '2026-12-09')], [false, true]);
+    t('aucune date connue (Gaza Year Zero) → nouveauté', isReRelease({ frTheatrical: [], firstRelease: null }, '2027-03-03'), false);
+    t('faits absents → nouveauté, sans throw', isReRelease(null, '2027-03-03'), false);
+
+    t('notes de plateforme reconnues',
+        ['Netflix', 'Prime vidéo', 'Amazon Prime Video', 'Disney+', ' netflix '].map(platformOfNote),
+        ['netflix', 'prime', 'prime', 'disney', 'netflix']);
+    t('notes ambiguës ou autres → aucune',
+        ['Prime Video and iTunes', 'Amazon', 'Disney+ / Hallmark+ / Hulu', 'Netflix (live)', 'TF1', '', null].map(platformOfNote),
+        [null, null, null, null, null, null, null]);
+
+    const W = ['2026-11-25', '2026-12-01'];
+    t('Netflix daté en France → date FR',
+        directStreamingRelease(rd(['FR', 4, '2026-11-27', 'Netflix'], ['US', 4, '2026-11-27', 'Netflix']), ...W),
+        { date: '2026-11-27', platform: 'netflix' });
+    t('Prime daté en France', directStreamingRelease(rd(['FR', 4, '2026-11-30', 'Prime vidéo']), ...W),
+        { date: '2026-11-30', platform: 'prime' });
+    t('Netflix sans entrée FR → date US', directStreamingRelease(rd(['US', 4, '2026-11-27', 'Netflix']), ...W),
+        { date: '2026-11-27', platform: 'netflix' });
+    t('FR numérique sans note + US Netflix → Netflix',
+        directStreamingRelease(rd(['FR', 4, '2026-11-26'], ['US', 4, '2026-11-26', 'Netflix']), ...W),
+        { date: '2026-11-26', platform: 'netflix' });
+    t('Prime ou Disney+ seulement aux US → écarté',
+        [directStreamingRelease(rd(['US', 4, '2026-11-28', 'Prime Video']), ...W),
+            directStreamingRelease(rd(['US', 4, '2026-11-28', 'Disney+']), ...W)], [null, null]);
+    t('sortie salle FR → pas une sortie directe',
+        directStreamingRelease(rd(['FR', 3, '2026-06-01'], ['FR', 4, '2026-11-27', 'Netflix']), ...W), null);
+    t('festival FR + Netflix → sortie directe',
+        directStreamingRelease(rd(['FR', 1, '2026-10-15'], ['FR', 4, '2026-11-27', 'Netflix']), ...W),
+        { date: '2026-11-27', platform: 'netflix' });
+    t('hors de la semaine → écarté', directStreamingRelease(rd(['FR', 4, '2026-12-04', 'Netflix']), ...W), null);
+    t('Netflix FR hors de la semaine, US dedans → écarté (sinon listé deux fois)',
+        directStreamingRelease(rd(['FR', 4, '2026-12-04', 'Netflix'], ['US', 4, '2026-11-27', 'Netflix']), ...W), null);
+    t('télé (type 6) → écarté', directStreamingRelease(rd(['FR', 6, '2026-11-25', 'TF1']), ...W), null);
+    t('sans dates → écarté, sans throw', directStreamingRelease(undefined, ...W), null);
+
+    const prev = { cinema: [{ key: 'a1' }], streaming: [{ key: 't1' }], errors: {}, stats: { unmatched: 1 } };
+    t('deux sources fraîches → remplacent tout',
+        mergeWeekPayload(prev, { cinema: [], streaming: [{ key: 't2' }], errors: {}, stats: {} }),
+        { cinema: [], streaming: [{ key: 't2' }], errors: {}, stats: {} });
+    t('Allociné en panne → ciné précédent gardé, streaming frais',
+        mergeWeekPayload(prev, { cinema: null, streaming: [], errors: { cinema: 'unreachable' }, stats: {} }),
+        { cinema: [{ key: 'a1' }], streaming: [], errors: { cinema: 'unreachable' }, stats: {} });
+    t('TMDB en panne → streaming précédent gardé',
+        mergeWeekPayload(prev, { cinema: [{ key: 'a2' }], streaming: null, errors: { streaming: 'unreachable' } }).streaming,
+        [{ key: 't1' }]);
+    t('panne sans rien en cache → listes vides, pas null',
+        mergeWeekPayload(null, { cinema: null, streaming: null }), { cinema: [], streaming: [], errors: {}, stats: {} });
+}
+
+// --- 21. Agenda des sorties : rapprochement Allociné → TMDB ------------------------------------
+console.log('\n\x1b[1mreleaseMatch — le réalisateur tranche, le titre ordonne\x1b[0m');
+{
+    const C = (id, title, original_title = title, popularity = 1) => ({ id, title, original_title, popularity });
+    const ids = (ranked) => ranked.map(r => r.candidate.id);
+
+    t('classement : titre le plus proche d\'abord, puis popularité',
+        ids(rankTmdbCandidates({ title: 'Mona', originalTitle: 'The Debut' },
+            [C(1, 'Monaco'), C(2, 'Mona', 'The Debut', 5), C(3, 'Mona', 'Mona', 50)])),
+        [3, 2, 1]);
+    t('classement : doublons et résultats sans id écartés, 4 au plus',
+        ids(rankTmdbCandidates({ title: 'A' }, [C(1, 'A'), C(1, 'A'), { title: 'A' }, C(2, 'B'), C(3, 'C'), C(4, 'D'), C(5, 'E')])).length,
+        4);
+    t('classement : résultats absents → []', rankTmdbCandidates({ title: 'A' }, null), []);
+
+    const film = { title: 'Holy Motors', directors: ['Leos Carax'] };
+    const pair = rankTmdbCandidates(film, [C(728513, 'DRIVE IN Holy Motors'), C(103328, 'Holy Motors', 'Holy Motors', 9)]);
+    const real = pair.find(r => r.candidate.id === 103328);
+    const homonym = pair.find(r => r.candidate.id === 728513);
+    t('homonyme au même titre, autre réalisateur → refusé',
+        pickTmdbMatch(film, [{ ...real, directors: ['Someone Else'] }, { ...homonym, directors: ['Other'] }]), null);
+    t('réalisateur confirmé → retenu', pickTmdbMatch(film, [{ ...homonym, directors: ['X'] }, { ...real, directors: ['Leos Carax'] }])?.id, 103328);
+
+    const daydreamer = { title: 'I\'m Still Kind of a Daydreamer', directors: ['Eva Chen'] };
+    const [only] = rankTmdbCandidates(daydreamer, [C(1372453, '女孩白日夢')]);
+    t('titre non latin, réalisateur confirmé → retenu malgré une similarité nulle',
+        [only.similarity, pickTmdbMatch(daydreamer, [{ ...only, directors: ['Eva Chen'] }])?.id], [0, 1372453]);
+    t('suffixe d\'homonymie, accents et casse ignorés',
+        isTmdbMatch({ directors: ['Jimmy Chin (III)'] }, only, ['jimmy chin']), true);
+    t('un seul des co-réalisateurs suffit',
+        isTmdbMatch({ directors: ['Elizabeth Chai Vasarhelyi', 'Jimmy Chin'] }, only, ['Elizabeth Chai Vasarhelyi']), true);
+
+    const anonymous = { title: 'Le Cid', directors: [] };
+    const ranked = rankTmdbCandidates(anonymous, [C(1, 'Le Cid'), C(2, 'Le Cid Campeador')]);
+    t('sans réalisateur : titre identique accepté, voisin refusé',
+        [isTmdbMatch(anonymous, ranked[0], []), isTmdbMatch(anonymous, ranked[1], [])], [true, false]);
+    t('aucun candidat → null, sans throw', [pickTmdbMatch(film, []), pickTmdbMatch(film, undefined)], [null, null]);
+}
+
+// --- 22. Agenda des sorties : lecture d'une page Allociné --------------------------------------
+console.log('\n\x1b[1mparseAgendaCards — une semaine vide n\'est pas un gabarit inconnu\x1b[0m');
+{
+    // Extrait réduit d'une vraie page (13/01/2027), classes obfusquées comprises.
+    const card = (id, title, { original = null, directors = [], cast = [] } = {}) => `
+<div class="card entity-card entity-card-list cf"> <figure class="thumbnail "></figure> <div class="meta ">
+ <h2 class="meta-title"> <a class="meta-title-link" href="/film/fichefilm_gen_cfilm=${id}.html">${title}</a> </h2>
+ <div class="meta-body"> <div class="meta-body-item meta-body-info"> <span class="date">13 janvier 2027</span>
+ <span class="spacer">|</span> <span class="ACrL2ZACrpbG1zL2dlbnJlLTEzMDA1Lw== dark-grey-link">Comédie</span> </div>
+ <div class="meta-body-item meta-body-direction "> <span class="light">De</span>
+ ${directors.map(d => `<span class="ACrL3BACrlcnNvbm5l dark-grey-link">${d}</span>`).join(', ')} </div>
+ <div class="meta-body-item meta-body-actor"> <span class="light">Avec</span>
+ ${cast.map(a => `<span class="ACrL3BACrlcnNvbm5l dark-grey-link">${a}</span>`).join(', ')} </div>
+ ${original ? `<div class="meta-body-item"> <span class="light">Titre original </span> <span class="dark-grey">${original}</span> </div>` : ''}
+ </div> </div> <div class="synopsis"> <div class="content-txt "> Lorsque… </div> </div> </div>`;
+    const page = (heading, cards) => `<html><body><h1 class="item">\n    ${heading}    </h1>${cards.join('')}</body></html>`;
+
+    const html = page('Agenda cinéma : Films du 13 janvier 2027', [
+        card(1000015811, 'Mona', { original: 'The Debut', directors: ['Jesse Eisenberg'], cast: ['Julianne Moore', 'Paul Giamatti', 'Halle Bailey', 'Quatrième'] }),
+        card(1000047933, 'Popi ou l&#039;état sauvage', { directors: ['Audrey Bauduin'] }),
+    ]);
+    const { films } = parseAgendaCards(html, '2027-01-13');
+    t('cartes lues', films.map(f => f.allocineId), [1000015811, 1000047933]);
+    t('fiche complète, 3 acteurs au plus', films[0], {
+        allocineId: 1000015811, title: 'Mona', originalTitle: 'The Debut', genres: ['Comédie'],
+        directors: ['Jesse Eisenberg'], cast: ['Julianne Moore', 'Paul Giamatti', 'Halle Bailey'],
+    });
+    t('entités numériques décodées, sans titre original ni acteurs', [films[1].title, films[1].originalTitle, films[1].cast],
+        ['Popi ou l\'état sauvage', null, []]);
+    t('semaine vide → [] (pas une erreur)', parseAgendaCards(page('Agenda cinéma : Films du 1 décembre 2027', []), '2027-12-01'), { films: [] });
+    t('« 1er » accepté', parseAgendaCards(page('Agenda cinéma : Films du 1er septembre 2027', []), '2027-09-01'), { films: [] });
+    t('autre semaine servie (redirection) → erreur', parseAgendaCards(html, '2027-01-20'), { error: 'week' });
+    t('gabarit inconnu → erreur, jamais []', parseAgendaCards(html.replace('Agenda cinéma', 'Sorties'), '2027-01-13'), { error: 'format' });
+    t('page vide → erreur', parseAgendaCards('', '2027-01-13'), { error: 'format' });
+    t('carte sans lien de fiche → ignorée', parseAgendaCards(page('Agenda cinéma : Films du 13 janvier 2027',
+        ['<div class="card entity-card"><span>Annonce</span></div>']), '2027-01-13'), { films: [] });
+    const swapped = html.replace('class="meta-title-link" href="/film/fichefilm_gen_cfilm=1000015811.html"',
+        'href="/film/fichefilm_gen_cfilm=1000015811.html" class="meta-title-link"');
+    t('ordre des attributs du lien titre indifférent', parseAgendaCards(swapped, '2027-01-13').films.map(f => f.allocineId),
+        [1000015811, 1000047933]);
+    t('liens de film présents mais illisibles → gabarit inconnu, pas une semaine vide',
+        parseAgendaCards(html.replaceAll('/film/fichefilm_gen_cfilm=', '/film/fiche/'), '2027-01-13'), { error: 'format' });
+    t('carte en double (même fiche) → lue une fois',
+        parseAgendaCards(page('Agenda cinéma : Films du 13 janvier 2027', [card(7, 'A'), card(7, 'A')]), '2027-01-13').films.length, 1);
+}
+
+// --- 23. Agenda des sorties : affichage ---------------------------------------------------------
+console.log('\n\x1b[1mreleases — jours, doublons, « dans ma liste », jour ouvert\x1b[0m');
+{
+    const F = (tmdbId, date, extra = {}) => ({ key: `t${tmdbId}`, tmdbId, allocineId: null, title: `F${tmdbId}`, date, ...extra });
+    const weeks = [
+        { week: '2027-01-13', fetchedAt: '2026-12-06T08:00:00Z',
+            cinema: [F(1, '2027-01-13', { allocineId: 11 }), F(2, '2027-01-13', { allocineId: 22 })],
+            streaming: [F(3, '2027-01-15', { platform: 'netflix' })] },
+        // Le film 2 a été repoussé d'une semaine ; cette semaine-ci a été relevée plus tard.
+        { week: '2027-01-20', fetchedAt: '2026-12-06T09:00:00Z', cinema: [F(2, '2027-01-20', { allocineId: 22 })], streaming: [] },
+    ];
+    const days = releaseDays(weeks);
+    t('jours triés, seulement ceux qui ont des sorties', days.map(d => d.date), ['2027-01-13', '2027-01-15', '2027-01-20']);
+    t('film repoussé : la semaine relevée en dernier l\'emporte',
+        days.map(d => [...d.cinema, ...d.streaming].map(f => f.tmdbId)), [[1], [3], [2]]);
+    t('sections séparées', [days[0].cinema.length, days[0].streaming.length, days[1].streaming[0].platform], [1, 0, 'netflix']);
+    const older = [{ ...weeks[1], fetchedAt: '2026-12-05T09:00:00Z' }, weeks[0]];
+    t('relevé plus ancien → l\'autre semaine garde le film, à sa place',
+        releaseDays(older).find(d => d.date === '2027-01-13').cinema.map(f => f.tmdbId), [1, 2]);
+    t('cartes sans tmdbId ou sans date ignorées, entrée vide tolérée',
+        [releaseDays([{ cinema: [{ date: '2027-01-13' }, F(9, 'n/a')] }]), releaseDays(null)], [[], []]);
+
+    const owned = ownedKeys([{ movie_id: 1 }, { movie_id: '7', allocine_id: 22 }, { movie_id: null, allocine_id: null }]);
+    t('dans ma liste : par TMDB, ou par Allociné quand le film y est connu',
+        [isOwned(F(1, 'x'), owned), isOwned(F(2, 'x', { allocineId: 22 }), owned), isOwned(F(3, 'x'), owned)], [true, true, false]);
+    t('retirable depuis l\'agenda : seulement une ligne sans historique', [
+        { state: 'unseen' }, { state: 'inTheaters' }, { state: 'seen' }, { state: 'unseen', prio: true },
+        { state: 'unseen', catchup: true }, { state: 'unseen', manual_release_date: '2027-01-13T00:00:00' },
+    ].map(isBlankRow), [true, true, false, false, false, false]);
+    const withHistory = ownedKeys([{ movie_id: 1, state: 'seen' }, { movie_id: 5, state: 'unseen' }, { movie_id: 6, allocine_id: 66, prio: true }]);
+    t('verrouillés : ma liste avec historique, par TMDB ou Allociné', [
+        isLocked(F(1, 'x'), withHistory), isLocked(F(5, 'x'), withHistory), isLocked(F(8, 'x', { allocineId: 66 }), withHistory), isLocked(F(9, 'x'), withHistory),
+    ], [true, false, true, false]);
+    // Semaine B relevée à moitié : son cinéma (frais) l'emporte, même si `fetchedAt` n'a pas avancé.
+    const halfFresh = [
+        { week: '2027-01-13', fetchedAt: '2026-12-08T08:00:00Z', cinema: [F(4, '2027-01-13')], streaming: [] },
+        { week: '2027-01-20', fetchedAt: '1970-01-01T00:00:00Z', cinemaAt: '2026-12-09T08:00:00Z', streamingAt: '1970-01-01T00:00:00Z',
+            cinema: [F(4, '2027-01-20')], streaming: [] },
+    ];
+    t('film repoussé : la moitié relevée le plus récemment fait foi',
+        releaseDays(halfFresh).map(d => [d.date, d.cinema.map(f => f.tmdbId)]), [['2027-01-20', [4]]]);
+    t('même film en salle et en streaming d\'une semaine : affiché une fois, dans la moitié la plus fraîche',
+        releaseDays([{ week: '2027-01-13', fetchedAt: '2026-12-08T08:00:00Z', streamingAt: '2026-12-09T08:00:00Z',
+            cinema: [F(4, '2027-01-13')], streaming: [F(4, '2027-01-15')] }]).map(d => [d.date, d.cinema.length, d.streaming.length]),
+        [['2027-01-15', 0, 1]]);
+    const films = [F(1, 'x'), F(3, 'x')];
+    t('filtres', ['all', 'other', 'mine'].map(mode => filterByList(films, mode, owned).map(f => f.tmdbId)), [[1, 3], [3], [1]]);
+    const mixedOwned = [F(3, 'x'), F(1, 'x'), F(4, 'x'), F(2, 'x', { allocineId: 22 })];
+    t('films de ma liste en tête, ordre d\'origine conservé dans chaque groupe',
+        ownedFirst(mixedOwned, owned).map(f => f.tmdbId), [1, 2, 3, 4]);
+    t('un film ajouté ou retiré à l\'instant garde sa place jusqu\'au prochain changement',
+        ownedFirst(mixedOwned, owned, new Map([[3, 1], [1, 0]])).map(f => f.tmdbId), [1, 2, 3, 4]);
+    t('rang figé au clic : ajouté pendant l\'écriture, il ne remonte pas',
+        ownedFirst(mixedOwned, ownedKeys([{ movie_id: 1 }, { movie_id: 3 }, { movie_id: 7, allocine_id: 22 }]),
+            new Map([[3, ownedRank(F(3, 'x'), owned)]])).map(f => f.tmdbId), [1, 2, 3, 4]);
+    t('documentaire reconnu au genre, casse et espaces compris',
+        [isDocumentary(F(1, 'x', { genres: ['Drame'] })), isDocumentary(F(2, 'x', { genres: ['Musique', ' documentaire '] })), isDocumentary(F(3, 'x'))],
+        [false, true, false]);
+    {
+        const doc = (id, date) => F(id, date, { genres: ['Documentaire'] });
+        const mixed = [
+            { date: '2027-01-13', cinema: [doc(1, '2027-01-13'), F(2, '2027-01-13')], streaming: [] },
+            { date: '2027-01-15', cinema: [], streaming: [doc(3, '2027-01-15')] },
+        ];
+        t('sans les documentaires : retirés des jours, jour 100 % docu retiré de la bande',
+            withoutDocumentaries(mixed).map(d => [d.date, d.cinema.map(f => f.tmdbId), d.streaming.length]), [['2027-01-13', [2], 0]]);
+    }
+    t('« Pas dans ma liste » garde à l\'écran un film qu\'on vient d\'ajouter',
+        filterByList(films, 'other', owned, new Set([1])).map(f => f.tmdbId), [1, 3]);
+    t('« Dans ma liste » garde à l\'écran un film qu\'on vient de retirer',
+        filterByList(films, 'mine', owned, new Set([3])).map(f => f.tmdbId), [1, 3]);
+    t('messages vides de la maquette', [emptyMessage(false, 'all'), emptyMessage(true, 'other'), emptyMessage(true, 'mine')],
+        ['Aucune sortie ce jour-là.', 'Toutes les sorties de ce jour sont déjà dans ta liste.', 'Aucune sortie de ce jour dans ta liste.']);
+
+    t('?jour= présent → ce jour', initialDay(days, '2026-12-06', '2027-01-15'), '2027-01-15');
+    t('?jour= sans sortie → le jour de sortie suivant', initialDay(days, '2026-12-06', '2027-01-16'), '2027-01-20');
+    t('?jour= illisible → premier jour à partir d\'aujourd\'hui', initialDay(days, '2027-01-14', '2027-13-45'), '2027-01-15');
+    t('?jour= après la fin → repli sur aujourd\'hui', initialDay(days, '2027-01-14', '2027-06-01'), '2027-01-15');
+    t('tout est passé → dernier jour connu', initialDay(days, '2027-02-01'), '2027-01-20');
+    t('fenêtre vide → null', [initialDay([], '2027-01-14'), currentWeekDay(null, '2027-01-14')], [null, null]);
+    t('« Revenir à cette semaine » → premier jour depuis le mercredi courant', currentWeekDay(days, '2027-01-19'), '2027-01-13');
+    t('dimanche → le mercredi de la semaine ciné en cours', currentWeekDay(days, '2027-01-17'), '2027-01-13');
+    t('semaine sans sortie → la suivante', currentWeekDay(days, '2027-01-06'), '2027-01-13');
+
+    t('format de la bande de jours', toStripDays(days.slice(0, 2), '2027-01-15'), [
+        { index: 0, date: '2027-01-13', dow: 'Mer', dd: '13', month: 'JAN', today: false, marked: false,
+            spoken: 'mercredi 13 janvier : sorties cinéma' },
+        { index: 1, date: '2027-01-15', dow: 'Ven', dd: '15', month: 'JAN', today: true, marked: false,
+            spoken: 'vendredi 15 janvier, aujourd\'hui : sorties streaming' },
+    ]);
+    t('jour mixte : les deux sections nommées',
+        toStripDays([{ date: '2027-01-27', cinema: [F(1, 'x')], streaming: [F(2, 'x')] }])[0].spoken,
+        'mercredi 27 janvier : sorties cinéma, streaming');
+    t('jour de « Revenir à cette semaine » marqué et nommé',
+        toStripDays(days.slice(0, 2), '2027-01-15', '2027-01-13').map(d => [d.marked, d.spoken]), [
+            [true, 'mercredi 13 janvier : sorties cinéma (cette semaine)'],
+            [false, 'vendredi 15 janvier, aujourd\'hui : sorties streaming'],
+        ]);
+    t('semaine relevée en premier : ?jour= dans la fenêtre, sinon la courante', [
+        focusWeek('2027-02-05', '2027-01-14'), focusWeek('2028-06-01', '2027-01-14'),
+        focusWeek('2027-02-30', '2027-01-14'), focusWeek(null, '2027-01-14'),
+    ], ['2027-02-03', '2027-01-13', '2027-01-13', '2027-01-13']);
+    t('ordre des relevés : du plus proche au plus lointain, la future d\'abord à égalité',
+        refreshOrder(['2026-12-30', '2027-01-06', '2027-01-13', '2027-01-20', '2027-03-03', '2027-01-20', 'x'], '2027-01-13'),
+        ['2027-01-13', '2027-01-20', '2027-01-06', '2026-12-30', '2027-03-03']);
+    t('plateformes : libellé et média à l\'ajout',
+        [platformLabel('prime'), platformMedia('prime'), platformMedia('disney'), platformLabel(null), platformMedia(null)],
+        ['Prime Video', 'primeVideo', 'disney+', null, 'vod']);
+}
+
+// --- 24. Ligne `calendar` d'un film ajouté -------------------------------------------------------
+console.log('\n\x1b[1mcalendarRowFromMeta — ligne calendar d\'un film ajouté\x1b[0m');
+{
+    const meta = { title: 'Dune', poster_path: '/p.jpg', release_date: '2027-01-13', director: 'D. V.', genres: ['SF'],
+        countries: ['US'], vote_average: 7.9, overview: 'ignoré' };
+    t('métadonnées /full → colonnes, `vote_average` → `tmdb_vote`',
+        calendarRowFromMeta(meta, { userId: 'u1', movieId: 42, media: 'netflix' }),
+        { user_id: 'u1', movie_id: 42, media: 'netflix', state: 'unseen', title: 'Dune', poster_path: '/p.jpg',
+            release_date: '2027-01-13', director: 'D. V.', genres: ['SF'], countries: ['US'], tmdb_vote: 7.9 });
+    t('sans métadonnées → colonnes nulles, cinéma par défaut',
+        calendarRowFromMeta(null, { userId: 'u1', movieId: 42 }),
+        { user_id: 'u1', movie_id: 42, media: 'cinema', state: 'unseen', title: null, poster_path: null,
+            release_date: null, director: null, genres: null, countries: null, tmdb_vote: null });
+}
+
+// --- 25. Revérification des dates TMDB ------------------------------------------------------------
+console.log('\n\x1b[1mneedsDateRecheck — quels films revérifier chez TMDB au chargement\x1b[0m');
+{
+    const T = '2026-12-06';
+    t('à venir, salle comme streaming → revérifié', [
+        needsDateRecheck({ media: 'cinema', release_date: '2027-01-13' }, T),
+        needsDateRecheck({ media: 'netflix', release_date: '2026-12-11' }, T),
+        needsDateRecheck({ media: 'primeVideo', release_date: null }, T),
+    ], [true, true, true]);
+    t('déjà sorti, ou sorti aujourd\'hui → laissé', [
+        needsDateRecheck({ media: 'netflix', release_date: '2026-11-27' }, T),
+        needsDateRecheck({ media: 'cinema', release_date: T }, T),
+    ], [false, false]);
+    t('date manuelle → jamais revérifié',
+        needsDateRecheck({ media: 'disney+', release_date: '2027-03-01', manual_release_date: '2027-03-01T00:00:00' }, T), false);
+    t('déjà revérifié aujourd\'hui → laissé jusqu\'à demain', [
+        needsDateRecheck({ media: 'vod', release_date: null }, T, T),
+        needsDateRecheck({ media: 'vod', release_date: null }, T, '2026-12-05'),
+    ], [false, true]);
+}
+
+// --- 26. Date enregistrée à l'ajout ----------------------------------------------------------------
+console.log('\n\x1b[1mresolveFrenchReleaseDate — les notes de plateformes de l\'agenda comptent aussi\x1b[0m');
+{
+    const rd = (...countries) => ({ results: countries.map(([iso, dates]) => ({ iso_3166_1: iso, release_dates: dates })) });
+    const at = (type, day, note = '') => ({ type, note, release_date: `${day}T00:00:00.000Z` });
+    t('salle FR (type 3) prioritaire', resolveFrenchReleaseDate(rd(['FR', [at(4, '2027-05-01', 'Netflix'), at(3, '2027-01-13')]])), '2027-01-13');
+    t('graphies de plateformes de l\'agenda', ['Prime Video', 'Prime vidéo', 'Amazon Prime Video', 'Disney Plus', 'Netflix', 'Amazon']
+        .map(note => resolveFrenchReleaseDate(rd(['FR', [at(4, '2026-12-04', note)]]))), Array(6).fill('2026-12-04'));
+    t('note inconnue ignorée', resolveFrenchReleaseDate(rd(['FR', [at(4, '2026-12-04', 'iTunes')]])), null);
+    t('aucune date FR → date US « Netflix »',
+        resolveFrenchReleaseDate(rd(['US', [at(3, '2026-11-20'), at(4, '2026-12-11', 'Netflix')]])), '2026-12-11');
+    t('une date FR d\'un autre canal bloque le repli US',
+        resolveFrenchReleaseDate(rd(['FR', [at(4, '2026-12-04', 'iTunes')]], ['US', [at(4, '2026-12-11', 'Netflix')]])), null);
+    t('festival FR (type 1) : jamais une date de sortie, le repli US reste possible', [
+        resolveFrenchReleaseDate(rd(['FR', [at(1, '2026-05-20')]])),
+        resolveFrenchReleaseDate(rd(['FR', [at(1, '2026-05-20')]], ['US', [at(4, '2026-12-11', 'Netflix')]])),
+    ], [null, '2026-12-11']);
+    // La copie locale des graphies de plateformes (`tmdbDates.js`) doit rendre ce que rend `platformOfNote`.
+    const notes = ['Netflix', 'Prime Video', 'Prime vidéo', 'Amazon Prime Video', 'Disney+', 'disney plus', 'iTunes', 'Canal+', 'Hulu', 'Netflix (live)'];
+    t('mêmes plateformes reconnues que l\'agenda',
+        notes.map(note => resolveFrenchReleaseDate(rd(['FR', [at(4, '2026-12-04', note)]])) !== null),
+        notes.map(note => platformOfNote(note) !== null));
+    t('même règle de repli US que l\'agenda (autre canal FR → pas de Netflix US)', [
+        directStreamingRelease(rd(['FR', [at(4, '2026-12-04', 'iTunes')]], ['US', [at(4, '2026-12-11', 'Netflix')]]), '2026-12-09', '2026-12-15'),
+        directStreamingRelease(rd(['FR', [at(4, '2026-12-10', 'Netflix'), at(4, '2026-12-04', 'iTunes')]]), '2026-12-09', '2026-12-15'),
+        directStreamingRelease(rd(['FR', [at(4, '2026-12-04', '')]], ['US', [at(4, '2026-12-11', 'Netflix')]]), '2026-12-09', '2026-12-15'),
+    ], [null, { date: '2026-12-10', platform: 'netflix' }, { date: '2026-12-11', platform: 'netflix' }]);
+}
+
+// --- 27. Recherche Allociné ----------------------------------------------------------------------
+console.log('\n\x1b[1mautocompletePath — une barre oblique ne doit pas faire 404\x1b[0m');
+{
+    t('« 15/18 » → espace, pas %2F', autocompletePath('15/18'), '15%2018');
+    t('autres caractères encodés comme avant', autocompletePath('Gaza, année zéro ?'), encodeURIComponent('Gaza, année zéro ?'));
+}
+
+// --- 28. Liens Letterboxd des personnes ----------------------------------------------------------
+console.log('\n\x1b[1mletterboxdPeopleMap — un lien seulement quand le nom se lit pareil des deux côtés\x1b[0m');
+{
+    const html = `<a href="/actor/edward-norton/" class="text-slug tooltip">Edward Norton</a>
+        <a href="/actor/samuel-l-jackson/" class="x">Samuel L. Jackson</a><a href="/actor/samuel-l-jackson/">Samuel L. Jackson</a>
+        <a href="/actor/contributor:42/">Zo&#235; Kravitz</a><a href="/actor/../evil/">Mal</a>`;
+    t('casting lu dans les liens /actor/, doublons et chemins douteux jetés',
+        parseLetterboxdCast(html).map(p => [p.name, p.url.replace('https://letterboxd.com', '')]),
+        [['Edward Norton', '/actor/edward-norton/'], ['Samuel L. Jackson', '/actor/samuel-l-jackson/'], ['Zoë Kravitz', '/actor/contributor:42/']]);
+    t('URL de personne : réalisateur ou acteur du domaine, rien d\'autre',
+        ['https://letterboxd.com/actor/brad-pitt/', 'https://letterboxd.com/director/renny-harlin/', 'https://evil.com/actor/x/', 'javascript:alert(1)']
+            .map(isLetterboxdPersonUrl), [true, true, false, false]);
+    t('noms appariés malgré accents, ponctuation et suffixe Allociné ; absent → pas de lien',
+        letterboxdPeopleMap(['Zoe Kravitz', 'Jimmy Chin (III)', 'Inconnu'], [
+            { name: 'Zoë Kravitz', url: 'https://letterboxd.com/actor/zoe-kravitz/' },
+            { name: 'Jimmy Chin', url: 'https://letterboxd.com/director/jimmy-chin/' },
+            { name: 'Inconnu', url: 'https://evil.com/x/' },
+        ]),
+        { 'Zoe Kravitz': 'https://letterboxd.com/actor/zoe-kravitz/', 'Jimmy Chin (III)': 'https://letterboxd.com/director/jimmy-chin/' });
+    t('noms non latins : appariés à l\'identique, jamais tous sur la même fiche',
+        letterboxdPeopleMap(['周迅', '黄渤', '—'], [
+            { name: '张译', url: 'https://letterboxd.com/actor/zhang-yi/' },
+            { name: '周迅', url: 'https://letterboxd.com/actor/zhou-xun/' },
+            { name: '…', url: 'https://letterboxd.com/actor/nobody/' },
+        ]),
+        { '周迅': 'https://letterboxd.com/actor/zhou-xun/' });
+    t('clé de nom partagée avec le rapprochement TMDB', [
+        personKey('Jimmy Chin (III)') === personKey('Jimmy Chin'), personKey('Zoë Kravitz') === personKey('ZOE KRAVITZ'),
+        personKey('周迅') === personKey('黄渤'), personKey('—'),
+    ], [true, true, false, '']);
+    t('entité hors Unicode gardée telle quelle, sans lever',
+        parseLetterboxdCast('<a href="/actor/x-y/">X &#99999999; Y</a>').map(p => p.name), ['X &#99999999; Y']);
+    t('fiche sans JSON-LD de film : illisible, pas « sans liens »', [
+        hasLetterboxdFilmData('<script type="application/ld+json">/* <![CDATA[ */{"@type":"Movie","name":"X"}/* ]]> */</script>'),
+        hasLetterboxdFilmData('<html><title>Letterboxd</title></html>'),
+        hasLetterboxdFilmData('<script type="application/ld+json">{"@type":"BreadcrumbList"}</script>'),
+    ], [true, false, false]);
+}
+
+// --- 29. Semaines à relever -------------------------------------------------------------------------
+console.log('\n\x1b[1mreleaseWeekNeedsRefresh — une panne ne se rejoue pas à chaque visite\x1b[0m');
+{
+    const NOW = Date.parse('2026-12-08T10:00:00');
+    const ago = (ms) => new Date(NOW - ms).toISOString();
+    const H = 60 * 60 * 1000;
+    const week = '2026-12-16';
+    const row = (fetchedAt, payload = {}) => ({ fetched_at: fetchedAt, payload });
+    t('absente ou périmée → à relever', [
+        releaseWeekNeedsRefresh(undefined, week, NOW, NOW),
+        releaseWeekNeedsRefresh(row(ago(13 * H)), week, NOW, NOW),
+    ], [true, true]);
+    t('fraîche → laissée', releaseWeekNeedsRefresh(row(ago(H)), week, NOW, NOW), false);
+    t('partielle tentée il y a peu → laissée ; au-delà du délai → retentée', [
+        releaseWeekNeedsRefresh(row(new Date(0).toISOString(), { errors: { cinema: 'format' }, attemptedAt: ago(10 * 60 * 1000) }), week, NOW, NOW),
+        releaseWeekNeedsRefresh(row(new Date(0).toISOString(), { errors: { cinema: 'format' }, attemptedAt: ago(RELEASES_RETRY_AFTER + 1) }), week, NOW, NOW),
+    ], [false, true]);
+    t('réserve : vivante pendant RELEASES_CLAIM_TTL, morte au-delà, absente = libre', [
+        isClaimAlive({ claimedAt: new Date(NOW - 60 * 1000).toISOString() }, NOW),
+        isClaimAlive({ claimedAt: new Date(NOW - RELEASES_CLAIM_TTL - 1).toISOString() }, NOW),
+        isClaimAlive({}, NOW), isClaimAlive(null, NOW),
+    ], [true, false, false, false]);
+    t('ligne réservée d\'une semaine absente : reconnue, jamais confondue avec une semaine vide',
+        [isPendingPayload({ pending: true, cinema: [] }), isPendingPayload({ cinema: [], streaming: [] }), isPendingPayload(null)], [true, false, false]);
+    // Chaque semaine d'un périmètre doit tenir jusqu'au passage suivant du cron, retard compris.
+    const wed = '2026-12-09';
+    const offsets = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+    const ttlOf = (offset) => releaseWeekTtl(addDays(wed, 7 * offset), wed);
+    t('cadence du cron plus courte que le TTL de chaque semaine de son périmètre', [
+        offsets(-RELEASES_WEEKS_BEFORE, RELEASES_NEAR_WEEKS).every(o => RELEASES_CRON_EVERY.near < ttlOf(o)),
+        offsets(RELEASES_NEAR_WEEKS + 1, RELEASES_WEEKS_AFTER).every(o => RELEASES_CRON_EVERY.far < ttlOf(o)),
+    ], [true, true]);
+    t('relevé partiel = une erreur de source au moins', [isPartialPayload({ errors: {} }), isPartialPayload({ errors: { streaming: 'unreachable' } })], [false, true]);
+    // Mardi soir : la semaine courante devient « passée » (TTL long) dès mercredi, mais pas pour les visiteurs d'ici là.
+    const tuesday = Date.parse('2026-12-08T20:00:00');
+    t('préchauffage : le TTL le plus court des deux instants', [
+        isReleaseWeekFresh(new Date(tuesday - 13 * H).toISOString(), '2026-12-02', tuesday + 12 * H, tuesday),
+        isReleaseWeekFresh(new Date(tuesday - 13 * H).toISOString(), '2026-12-02', tuesday, tuesday),
+    ], [false, false]);
 }
 
 console.log(`\n${pass} passé(s), ${fail} échoué(s)`);

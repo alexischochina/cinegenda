@@ -22,15 +22,17 @@ npm run dev       # Start dev server at http://localhost:3000
 npm run build     # Build for production
 npm run generate  # Generate static site
 npm run preview   # Preview production build
-npm test          # Règles pures des vues Séances / Événements / Listes (scripts/test-seances-rules.mjs)
+npm test          # Règles pures des vues Séances / Événements / Listes / Sorties (scripts/test-seances-rules.mjs)
 ```
 
 **Tests** — `npm test` couvre les règles **pures** des vues Séances et Événements : filtres et
 regroupements, semaine ciné, report des salles disparues, vocabulaire d'événement, connecteurs
 d'exploitant, verdicts « en salle » — plus la lecture des fiches Letterboxd (note et liens
 réalisateurs), le slug et le « ce qu'il a que je n'ai pas » des listes partagées, le regroupement
-année → mois → jour commun aux deux timelines, et les règles de Prio ciné (qui entre, l'ordre, les
-transferts vers et depuis À rattraper). Aucun framework — un script Node qui sort en code 1 au premier échec. Les composables (état, réseau, écritures) ne sont **pas** couverts : c'est là que se sont logés
+année → mois → jour commun aux deux timelines, les règles de Prio ciné (qui entre, l'ordre, les
+transferts vers et depuis À rattraper) et celles de l'agenda des sorties (fraîcheur des semaines,
+ressorties, streaming direct, rapprochement Allociné → TMDB, lecture de la page agenda, jours et
+doublons). Aucun framework — un script Node qui sort en code 1 au premier échec. Les composables (état, réseau, écritures) ne sont **pas** couverts : c'est là que se sont logés
 les défauts trouvés en revue, à garder en tête avant d'y toucher.
 
 ⚠️ Ne pas lancer `npm run build` pendant qu'un serveur de dev tourne : il écrit dans `.nuxt` au format
@@ -58,7 +60,7 @@ production et le dev suivant échoue sur `#internal/nuxt/paths`. Nettoyer par
   `userIdOf(user.value)` (`app/utils/currentUser.js`). En lecture, l'oubli donne un `22P02` que les
   replis fermés traduisent en « compte non validé » ; en écriture, la clé absente est rattrapée par
   `default auth.uid()` sur `calendar` mais **pas** sur `cinema_favorites`, qui n'en a pas.
-- **Metadata lives in the DB, not fetched on every load.** TMDB is called only (a) when adding a movie (`MovieAddForm` → `/api/movies/:id/full`, persisted on insert) and (b) when re-checking upcoming cinema release dates on load (`useMovieCalendar.recheckUpcomingCinema` — only `media==='cinema'`, no `manual_release_date`, date in the future/null). Normal page load reads Supabase only → no TMDB calls, no `429`.
+- **Metadata lives in the DB, not fetched on every load.** TMDB is called only (a) when adding a movie (`MovieAddForm` → `/api/movies/:id/full`, persisted on insert) and (b) when re-checking upcoming release dates on load (`useMovieCalendar.recheckUpcomingReleases` — any media since the release agenda, no `manual_release_date`, date in the future/null, at most once a day per film and browser: `needsDateRecheck` in `app/utils/movieDate.js`). Normal page load reads Supabase only → no TMDB calls, no `429`.
 - Server routes in `server/api/movies/` (repo root, not under `app/`): `search`, `[id]` (detail, used by `/movies/[id]`), `[id]/release_dates`, and `[id]/full` (single TMDB call with `append_to_response=release_dates`, returns resolved `{ title, poster_path, release_date }`). FR date resolution (type 3 theatrical, else CNC/Netflix/Amazon/Disney+ notes) lives in `server/utils/tmdbDates.js` — **single source of truth**, auto-imported by the route and imported explicitly by the backfill script.
 - Posters are served from the `image.tmdb.org` CDN using the stored `poster_path`; the poster file itself is not downloaded/stored. The Letterboxd link **du film** is derived from `movie_id` (no column). Celui **du réalisateur** ne se
 devine pas — homonymes suffixés, orthographes divergentes : il est lu sur la fiche film
@@ -130,6 +132,31 @@ repli, pas une source.
   promotion « en salle » est optimiste.
 - Mode d'emploi complet et pièges documentés : `_ressources/README-listes-prio-cine.md`.
 
+**Agenda des sorties (`/sorties`) :**
+- Les nouveaux films jour par jour, en France : au cinéma depuis l'agenda Allociné
+  (`/film/agenda/sem-AAAA-MM-JJ/`, rapproché de TMDB), en streaming direct (Netflix, Prime Video,
+  Disney+) depuis TMDB. Ressorties écartées par une règle pure (sortie salle FR antérieure de plus de
+  30 jours, ou première sortie de plus de 48 mois). Fenêtre : 1 semaine avant → 52 après.
+- Cache durable par semaine (`releases_cache`) et correspondances Allociné → TMDB mémorisées 7 jours
+  (`allocine_tmdb`), écrits par le service-role seul. Le cycle vit dans
+  `server/utils/refreshReleases.js` — **source unique**, partagée par `/api/releases/refresh` et le
+  cron `/api/cron/releases` (`.github/workflows/warm-releases.yml`).
+- ⚠️ Comme pour les séances, la cadence du cron **suit** les TTL de `shared/utils/releaseRules.js` ;
+  ici les tranches de semaines du workflow sont en plus écrites en dur : les trois se changent ensemble.
+- ⚠️ La date d'une carte Allociné est la première date connue du film, pas sa sortie : c'est la
+  **semaine de la page** qui fait foi. Et l'agenda contient des reprises.
+- ⚠️ Côté TMDB, `null` = injoignable, jamais « introuvable » : un introuvable est masqué 7 jours.
+- Règles pures dans `shared/utils/releaseRules.js`, `server/utils/{releaseMatch,allocineAgenda}.js`
+  et `app/utils/releases.js`, couvertes par `npm test`. Ajout par `addFromRelease`
+  (`useMovieCalendar`), avec le média de la section, en `unseen` ; retrait par `removeFromRelease`,
+  qui supprime **toute** la ligne `calendar` — d'où sa restriction aux lignes sans historique
+  (`isBlankRow`), les autres n'ont qu'une pastille inerte.
+- ⚠️ Letterboxd n'est lu qu'au préchauffage (`refreshReleaseWeek(…, { people })`) : la route visiteur
+  ne doit pas attendre une fiche par film.
+- ⚠️ Un relevé partiel garde son `fetched_at` et n'est retenté qu'après `RELEASES_RETRY_AFTER` (1 h,
+  `payload.attemptedAt`) : sans ce délai, une source en panne serait réinterrogée à chaque visite.
+- Mode d'emploi complet et pièges documentés : `_ressources/README-sorties.md`.
+
 **Écrans d'authentification (login / register / pending / mot de passe oublié) :**
 - Cinq écrans sur un layout commun (`app/layouts/auth.vue`) + `app/components/auth/`. Aucun ne porte
   le middleware `auth` : on y arrive sans session utilisable.
@@ -150,6 +177,7 @@ repli, pas une source.
 - `/[year]/listes/[user]` — La timeline d'un autre compte, en lecture seule
 - `/seances` — Séances parisiennes des films de la liste
 - `/evenements` — Avant-premières et séances spéciales de la semaine
+- `/sorties` — Agenda des sorties ciné et streaming, jour par jour (`?jour=AAAA-MM-JJ`)
 - `/search` — TMDB movie search with debounce
 - `/movies/[id]` — Movie detail page
 
@@ -165,7 +193,7 @@ TMD_TOKEN=          # TMDB bearer token
 NUXT_API_KEY=       # TMDB API key
 NUXT_API_BASE_URL=  # TMDB API base URL
 NUXT_API_IMG_URL=   # TMDB image CDN base URL
-NUXT_CRON_SECRET=   # secret du préchauffage — vide = /api/cron/warm éteinte (503), jamais ouverte
+NUXT_CRON_SECRET=   # secret du préchauffage — vide = routes /api/cron/* éteintes (503), jamais ouvertes
 NUXT_PUBLIC_SITE_URL= # URL publique — Open Graph, et lien de réinitialisation de mot de passe
 ```
 
@@ -185,7 +213,9 @@ NUXT_SUPABASE_SECRET_KEY=  # clé service-role, contourne RLS — repli : SUPABA
 ```
 ⚠️ Plus « scripts uniquement » depuis le préchauffage : `server/api/cron/warm.js` en a besoin — une
 tâche planifiée n'a pas de session, et les politiques RLS de `showtimes_cache` / `cinemas` sont
-réservées à `authenticated`. Elle doit donc exister **sur l'hébergement**, pas seulement en local.
+réservées à `authenticated`. L'agenda des sorties aussi (`/api/cron/releases`,
+`/api/releases/refresh`) : `releases_cache` et `allocine_tmdb` n'ont aucune policy d'écriture. La clé
+doit donc exister **sur l'hébergement**, pas seulement en local.
 
 Requis **par les scripts uniquement** (`scripts/`), jamais lus par Nuxt :
 ```
@@ -210,10 +240,11 @@ le plus chaud du projet — mais elles appellent `rateLimit(event)`
 (`server/utils/rateLimit.js`) : ce qui restait ouvert n'était pas la donnée, c'était la dépense en
 invocations serverless. Compteur en mémoire d'instance, donc écrêtage de l'abus trivial, pas un WAF.
 
-⚠️ **Exception : `server/api/cron/warm.js`.** Elle sort sur le réseau mais ne peut pas appeler
-`requireUser` — une tâche planifiée n'a pas de session. Elle se garde par un **secret partagé**
-(`NUXT_CRON_SECRET`, comparé à durée constante) et **échoue fermée** : secret non configuré → 503,
-jamais un accès ouvert. Toute future route sans visiteur devant elle suit ce modèle, pas le silence.
+⚠️ **Exception : les routes planifiées `server/api/cron/` (`warm.js`, `releases.js`).** Elles sortent
+sur le réseau mais ne peuvent pas appeler `requireUser` — une tâche planifiée n'a pas de session.
+Elles se gardent par un **secret partagé** (`NUXT_CRON_SECRET`, comparé à durée constante par
+`assertCronSecret`, `server/utils/cronGuard.js`) et **échouent fermées** : secret non configuré → 503,
+jamais un accès ouvert. Toute future route sans visiteur devant elle appelle la même garde, pas le silence.
 
 **Règles partagées entre l'app, le serveur et les scripts** — `shared/utils/` est auto-importé des
 deux côtés depuis Nuxt 3.14 et sans dépendance, donc importable aussi par un script Node nu. Trois
@@ -229,7 +260,7 @@ SCSS with global styles in `app/assets/styles/`. Variables (colors, fonts, break
 
 Breakpoints: mobile ≤767px, tablet ≤1024px, desktop ≥1024px, large ≥1275px.
 
-Dark theme. Primary accent: hot pink (`#ec008b`). Font families: `'f'` (Futura), `'d'` (Do Hyeon).
+Dark theme. Primary accent: rose (`#FF3D77`, `$color-primary`). Font families: `'f'` (Futura), `'d'` (Do Hyeon).
 
 ## Nuxt Config Notes
 

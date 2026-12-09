@@ -1,3 +1,36 @@
+// Ajouts et retraits depuis l'agenda en cours : un double clic partirait avant que `movies` ne suive.
+// Écrit au clic seulement, donc jamais partagé entre visiteurs côté serveur.
+const releaseWritesInFlight = new Set()
+const rechecksInFlight = new Set()
+
+// Ajouts et retraits faits pendant un `getMovies` : il les rejoue sur la liste relue, qu'il assignerait
+// sinon par-dessus avec un état antérieur à ces écritures. Côté client seulement, comme ci-dessus.
+const changesDuringLoad = { loads: 0, added: new Map(), removed: new Set() }
+
+const replayChanges = (list) => [
+    ...list.filter(m => !changesDuringLoad.removed.has(m.id)),
+    ...[...changesDuringLoad.added.values()].filter(m => !changesDuringLoad.removed.has(m.id) && !list.some(x => x.id === m.id)),
+]
+
+// Promotions « en salle » calculées sur une copie, reportées sur la liste courante : un ajout ou un
+// retrait fait pendant l'`await` n'est pas écrasé.
+const mergePromotions = (current, promoted) => {
+    const promotedIds = new Set(promoted.filter(m => m.state === 'inTheaters').map(m => m.id))
+    return current.map(m => (m.state === 'unseen' && promotedIds.has(m.id) ? { ...m, state: 'inTheaters' } : m))
+}
+
+// Revérification TMDB au plus une fois par jour et par film, mémorisée dans le navigateur : un film qui
+// n'aura jamais de date française coûterait sinon un appel à chaque chargement.
+const RECHECK_KEY = 'cinegenda:date-recheck'
+
+const readRechecks = () => {
+    try { return JSON.parse(localStorage.getItem(RECHECK_KEY) ?? '{}') ?? {} } catch { return {} }
+}
+
+const writeRechecks = (map) => {
+    try { localStorage.setItem(RECHECK_KEY, JSON.stringify(map)) } catch { /* stockage plein ou refusé : on revérifiera */ }
+}
+
 export function useMovieCalendar() {
     const client = useSupabaseClient()
     const user = useSupabaseUser()
@@ -57,8 +90,29 @@ export function useMovieCalendar() {
         const userId = userIdOf(user.value);
         if (!userId) return;
 
+        changesDuringLoad.loads++;
+        let loaded;
+        try {
+            loaded = await loadMovies(userId);
+        } finally {
+            if (!--changesDuringLoad.loads) {
+                changesDuringLoad.added.clear();
+                changesDuringLoad.removed.clear();
+            }
+        }
+        if (!loaded) return;
+        // Avant `recheckUpcomingReleases`, qui réassigne `movies` depuis une copie et effacerait les transferts.
+        await reconcilePrio();
+        recheckUpcomingReleases();
+    }
+
+    // `false` si la lecture a échoué : `movies` garde alors l'état précédent.
+    const loadMovies = async (userId) => {
         const { data, error } = await client.from('calendar').select('*').eq('user_id', userId);
-        if (error) return;
+        if (error) {
+            console.error('Lecture de la liste échouée:', error.message);
+            return false;
+        }
 
         // `select('*')` ne lève pas sur une colonne absente, il ne la ramène pas.
         if (data.length) {
@@ -90,32 +144,39 @@ export function useMovieCalendar() {
         }
 
         // `release_date` local = date effective (triable) ; `_tmdbReleaseDate` conserve
-        // la date TMDB stockée en base (pour `recheckUpcomingCinema` et le retrait d'un override).
+        // la date TMDB stockée en base (pour `recheckUpcomingReleases` et le retrait d'un override).
         const withDates = data.map(movie => ({
             ...movie,
             _tmdbReleaseDate: movie.release_date || null,
             release_date: effectiveReleaseDate(movie),
         }));
-        const updated = await applyAutoInTheaters(withDates);
+        const updated = replayChanges(await applyAutoInTheaters(withDates));
         movies.value = updated;
         sortMovies(updated);
-        // Avant `recheckUpcomingCinema`, qui réassigne `movies` depuis une copie et effacerait les transferts.
-        await reconcilePrio();
-        recheckUpcomingCinema();
+        return true;
     }
 
-    // Revérifie les métadonnées (date, titre, poster) des sorties cinéma à venir — seul cas où
-    // elles peuvent encore bouger côté TMDB. Exclut les overrides manuels et les films déjà sortis.
-    const recheckUpcomingCinema = async () => {
-        const d = new Date();
-        const todayStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    // Une date que TMDB ne donne plus est effacée, sauf si l'agenda des sorties liste le film cette
+    // semaine-là : c'est alors Allociné qui la porte, avant que TMDB ait une date française. Lecture en
+    // échec → date gardée.
+    const agendaConfirms = async (movie) => {
+        const { data, error } = await client.from('releases_cache').select('payload')
+            .eq('week', releaseWeekOf(movie._tmdbReleaseDate)).maybeSingle();
+        if (error) return true;
+        const cards = [...(data?.payload?.cinema ?? []), ...(data?.payload?.streaming ?? [])];
+        return cards.some(card => Number(card.tmdbId) === Number(movie.movie_id));
+    }
 
-        const toCheck = movies.value.filter(m =>
-            m.media === 'cinema' &&
-            !m.manual_release_date &&
-            (!m.release_date || m.release_date > todayStr)
-        );
+    // Revérifie les métadonnées (date, titre, poster) des sorties à venir, salle comme streaming —
+    // seul cas où elles peuvent encore bouger côté TMDB (cf. `needsDateRecheck`).
+    const recheckUpcomingReleases = async () => {
+        const today = isoDay(0);
+        const checked = readRechecks();
+        const toCheck = movies.value.filter(m => needsDateRecheck(m, today, checked[m.id]) && !rechecksInFlight.has(m.id));
         if (!toCheck.length) return;
+        toCheck.forEach(m => rechecksInFlight.add(m.id));
+        // Seuls les films auxquels TMDB a répondu (404 compris) attendent demain ; un échec réseau se retente.
+        const answered = [];
 
         // On accumule les patchs et on ne réassigne `movies.value` qu'une seule fois à la fin,
         // pour éviter un re-rendu par film modifié.
@@ -123,9 +184,12 @@ export function useMovieCalendar() {
         await promisePool(toCheck.map(movie => async () => {
             try {
                 const meta = await $fetch(`/api/movies/${movie.movie_id}/full`);
+                answered.push(movie.id);
                 const fresh = meta.release_date || null;
                 const patch = {};
-                if (fresh !== (movie._tmdbReleaseDate || null)) patch.release_date = fresh;
+                if (fresh !== (movie._tmdbReleaseDate || null) && (fresh || !await agendaConfirms(movie))) {
+                    patch.release_date = fresh;
+                }
                 if (meta.title && meta.title !== movie.title) patch.title = meta.title;
                 if (meta.poster_path !== movie.poster_path) patch.poster_path = meta.poster_path;
                 if (meta.director !== movie.director) patch.director = meta.director;
@@ -139,9 +203,16 @@ export function useMovieCalendar() {
                 await client.from('calendar').update(patch).eq('id', movie.id);
                 patches.set(movie.id, { patch, fresh });
             } catch (e) {
+                if ((e?.statusCode ?? e?.response?.status) === 404) answered.push(movie.id);
                 console.error('Revérif film à venir échouée pour', movie.movie_id, e);
+            } finally {
+                rechecksInFlight.delete(movie.id);
             }
         }), 8);
+        writeRechecks(Object.fromEntries([
+            ...Object.entries(readRechecks()).filter(([, day]) => day === today),
+            ...answered.map(id => [id, today]),
+        ]));
 
         if (!patches.size) return;
 
@@ -153,7 +224,7 @@ export function useMovieCalendar() {
             if ('release_date' in entry.patch) next._tmdbReleaseDate = entry.fresh;
             return next;
         });
-        const resorted = await applyAutoInTheaters(movies.value);
+        const resorted = mergePromotions(movies.value, await applyAutoInTheaters(movies.value));
         movies.value = resorted;
         sortMovies(resorted);
     }
@@ -168,7 +239,8 @@ export function useMovieCalendar() {
             release_date: effectiveReleaseDate(newEntry),
         };
         const [resolved] = await applyAutoInTheaters([newMovie]);
-        movies.value = [...movies.value, resolved];
+        if (changesDuringLoad.loads) changesDuringLoad.added.set(resolved.id, resolved);
+        movies.value = [...movies.value.filter(m => m.id !== resolved.id), resolved];
         sortMovies(movies.value);
     }
 
@@ -358,61 +430,36 @@ export function useMovieCalendar() {
             return null;
         }
 
-        let meta = { title: null, poster_path: null, release_date: null, director: null, genres: null, countries: null, vote_average: null };
+        let meta = null;
         try {
             meta = await $fetch(`/api/movies/${movieId}/full`);
         } catch (e) {
             console.error('Métadonnées TMDB indisponibles à l\'ajout catchup, résolution différée:', e);
         }
+        // Cf. la note du jumeau dans `nav/MovieAddForm.vue` : `user_id` explicite, pas laissé au
+        // `default auth.uid()` de la colonne.
+        const row = {
+            ...calendarRowFromMeta(meta, { userId: userIdOf(user.value), movieId, media }),
+            catchup: true,
+            catchup_year: year,
+            catchup_at,
+        };
         const { data: inserted, error } = await client
             .from('calendar')
-            .insert({
-                // Cf. la note du jumeau dans `nav/MovieAddForm.vue` : explicite, pas laissé au
-                // `default auth.uid()` de la colonne.
-                user_id: userIdOf(user.value),
-                movie_id: movieId,
-                media,
-                state: 'unseen',
-                catchup: true,
-                catchup_year: year,
-                catchup_at,
-                title: meta.title,
-                poster_path: meta.poster_path,
-                release_date: meta.release_date,
-                director: meta.director,
-                genres: meta.genres,
-                countries: meta.countries,
-                tmdb_vote: meta.vote_average,
-            })
+            .insert(row)
             .select()
             .single();
         if (error) { console.error('Insert film catchup échoué:', error.message); return null; }
 
-        const entry = {
-            id: inserted.id,
-            movie_id: movieId,
-            media,
-            state: 'unseen',
-            catchup: true,
-            catchup_year: year,
-            catchup_at,
-            title: meta.title,
-            poster_path: meta.poster_path,
-            release_date: meta.release_date,
-            director: meta.director,
-            genres: meta.genres,
-            countries: meta.countries,
-            tmdb_vote: meta.vote_average,
-        };
-        // Second point d'insertion — l'autre est nav/MovieAddForm. Sans `await` : l'ajout ne doit pas
-        // attendre Letterboxd.
+        const entry = { ...row, id: inserted.id };
+        // Sans `await` : l'ajout ne doit pas attendre Letterboxd.
         void resolveLetterboxdDirectors(client, entry);
         return entry;
     }
 
-    // Recopie chez moi un film vu dans la liste d'un autre compte. Troisième et dernier point
-    // d'insertion dans `calendar`, et le seul qui ne paie **aucun** aller-retour réseau : les
-    // métadonnées TMDB sont déjà dans sa ligne.
+    // Recopie chez moi un film vu dans la liste d'un autre compte. Seul point d'insertion dans
+    // `calendar` qui ne paie **aucun** aller-retour réseau : les métadonnées TMDB sont déjà dans sa
+    // ligne.
     //
     // Ce qui se recopie et ce qui ne se recopie pas : `_ressources/README-listes-partagees.md` (§3).
     // En deux mots : les faits sur le film oui, son visionnage et ses corrections non.
@@ -472,9 +519,94 @@ export function useMovieCalendar() {
         return entry;
     }
 
+    // Ajoute un film depuis l'agenda des sorties, avec le média de sa section. La date est celle de
+    // `/full` ; à défaut, le jour de l'agenda (`date`), qui peut donc différer d'une date TMDB future.
+    // Rend `{ status }` : `added`, `exists` (déjà dans la liste, rapatrié dans `movies` au besoin),
+    // `pending` (ajout déjà en cours) ou `failed`.
+    const addFromRelease = async ({ movieId, allocineId = null, media, date = null }) => {
+        const id = Number(movieId);
+        if (!Number.isInteger(id) || id <= 0) return { status: 'failed' };
+        if (releaseWritesInFlight.has(id)) return { status: 'pending' };
+        // Même règle que `isOwned` : un film des Séances peut n'être connu que par son id Allociné.
+        if (movies.value.some(m => Number(m.movie_id) === id || (allocineId && Number(m.allocine_id) === Number(allocineId)))) {
+            return { status: 'exists' };
+        }
+
+        releaseWritesInFlight.add(id);
+        // Métadonnées demandées en parallèle du contrôle de doublon : un aller-retour de moins.
+        const metaRequest = $fetch(`/api/movies/${id}/full`);
+        metaRequest.catch(() => {});
+        try {
+            // `movies` peut ne pas être chargé encore : la base tranche le doublon. Une lecture en échec
+            // n'autorise pas l'insertion, qui pourrait doubler la ligne.
+            const known = Number.isInteger(Number(allocineId)) && Number(allocineId) > 0 ? `,allocine_id.eq.${Number(allocineId)}` : '';
+            const { data: existing, error: readError } = await client.from('calendar').select('*')
+                .eq('user_id', userIdOf(user.value)).or(`movie_id.eq.${id}${known}`).limit(1);
+            if (readError) { console.error('Ajout depuis l\'agenda : contrôle du doublon impossible:', readError.message); return { status: 'failed' }; }
+            if (existing?.length) {
+                if (!movies.value.some(m => m.id === existing[0].id)) await handleMovieAdded({ detail: { newEntry: existing[0] } });
+                return { status: 'exists' };
+            }
+
+            // Sans métadonnées, pas d'insertion : le film tomberait sans titre dans « Sans date ».
+            const meta = await metaRequest;
+            const row = calendarRowFromMeta(meta, { userId: userIdOf(user.value), movieId: id, media });
+            if (!row.release_date && isIsoDay(date)) row.release_date = date;
+            const { data: inserted, error } = await client.from('calendar').insert(row).select().single();
+            if (error) { console.error('Ajout depuis l\'agenda échoué:', error.message); return { status: 'failed' }; }
+
+            const entry = { ...row, id: inserted.id };
+            void resolveLetterboxdDirectors(client, entry);
+            await handleMovieAdded({ detail: { newEntry: entry } });
+            return { status: 'added' };
+        } catch (e) {
+            console.error('Ajout depuis l\'agenda échoué pour', id, e);
+            return { status: 'failed' };
+        } finally {
+            releaseWritesInFlight.delete(id);
+        }
+    }
+
+    // Retire de ma liste un film de l'agenda (retrouvé par TMDB, sinon par Allociné), en supprimant la
+    // ligne. Rend `{ status }` : `removed`, `locked` (ligne avec historique, cf. `isBlankRow`), `pending`
+    // ou `failed`.
+    const removeFromRelease = async ({ tmdbId, allocineId }) => {
+        const row = movies.value.find(m => Number(m.movie_id) === Number(tmdbId))
+            ?? (allocineId ? movies.value.find(m => Number(m.allocine_id) === Number(allocineId)) : null);
+        if (!row) return { status: 'failed' };
+        if (!isBlankRow(row)) return { status: 'locked' };
+        if (releaseWritesInFlight.has(Number(row.movie_id))) return { status: 'pending' };
+
+        releaseWritesInFlight.add(Number(row.movie_id));
+        try {
+            // `select` : sous RLS, une suppression qui ne touche rien ne lève pas.
+            const userId = userIdOf(user.value);
+            const { data, error } = await client.from('calendar').delete()
+                .eq('id', row.id).eq('user_id', userId).select('id');
+            if (error) {
+                console.error('Retrait depuis l\'agenda échoué:', error.message);
+                return { status: 'failed' };
+            }
+            // Aucune ligne touchée : déjà supprimée ailleurs (autre onglet), ou refusée. La relecture tranche.
+            if (!data?.length) {
+                const { data: still, error: readError } = await client.from('calendar').select('id')
+                    .eq('id', row.id).eq('user_id', userId).maybeSingle();
+                if (readError || still) {
+                    console.error('Retrait depuis l\'agenda refusé:', readError?.message ?? 'ligne toujours présente');
+                    return { status: 'failed' };
+                }
+            }
+            handleMovieDeleted(row.id);
+            return { status: 'removed' };
+        } finally {
+            releaseWritesInFlight.delete(Number(row.movie_id));
+        }
+    }
+
     const handleMovieExists = (event) => event.detail?.movieId
 
     const handleMovieDeleted = (id) => {
+        if (changesDuringLoad.loads) changesDuringLoad.removed.add(id);
         movies.value = movies.value.filter(m => m.id !== id);
         sortMovies(movies.value);
     }
@@ -563,5 +695,7 @@ export function useMovieCalendar() {
         refreshLetterboxdRatings,
         addCatchupMovie,
         addFromSharedList,
+        addFromRelease,
+        removeFromRelease,
     }
 }

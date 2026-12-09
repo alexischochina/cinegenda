@@ -48,3 +48,48 @@ export const parseLetterboxdFilm = (html) => {
         directors,
     };
 };
+
+const ACTOR_URL_RE = /^https:\/\/letterboxd\.com\/actor\/(?:[a-z0-9-]+|contributor:\d+)\/$/;
+
+export const isLetterboxdPersonUrl = (url) => isLetterboxdDirectorUrl(url) || ACTOR_URL_RE.test(String(url ?? ''));
+
+// Code hors Unicode (`&#99999999;`) : l'entité reste telle quelle, `fromCodePoint` lèverait.
+const codePoint = (whole, code) => (code <= 0x10FFFF ? String.fromCodePoint(code) : whole);
+const decodeHtml = (text) => text
+    .replace(/&#(\d+);/g, (whole, n) => codePoint(whole, Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (whole, n) => codePoint(whole, parseInt(n, 16)))
+    .replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+
+// Le casting n'est pas dans le JSON-LD (`actors` y est vide) : il se lit dans les liens `/actor/…`.
+export const parseLetterboxdCast = (html) => {
+    const seen = new Set();
+    return [...String(html ?? '').matchAll(/href="(\/actor\/[^"]+\/)"[^>]*>([^<]+)</g)]
+        .map(m => ({ name: decodeHtml(m[2]).trim(), url: `https://letterboxd.com${m[1]}` }))
+        .filter(p => p.name && isLetterboxdPersonUrl(p.url) && !seen.has(p.url) && seen.add(p.url));
+};
+
+// Accents, ponctuation et suffixe d'homonymie Allociné (« Jimmy Chin (III) ») ignorés : seuls les
+// noms qui se lisent pareil des deux côtés reçoivent un lien.
+// Lettres de toutes les écritures gardées : un nom en idéogrammes ne doit pas se réduire à une clé vide.
+// Clé de comparaison d'un nom de personne, partagée avec le rapprochement TMDB (`releaseMatch.js`) :
+// suffixe d'homonymie Allociné (« Jimmy Chin (III) ») et accents ignorés, toutes écritures gardées.
+export const personKey = (name) => String(name ?? '')
+    .replace(/\([^)]*\)/g, ' ')
+    .normalize('NFD').replace(/\p{M}/gu, '')
+    .toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+
+// `{ nom affiché: URL Letterboxd }`, sans les noms absents de la fiche.
+export const letterboxdPeopleMap = (names, people) => {
+    const byKey = new Map((people ?? [])
+        .filter(p => isLetterboxdPersonUrl(p?.url) && personKey(p.name))
+        .map(p => [personKey(p.name), p.url]));
+    return Object.fromEntries((names ?? [])
+        .map(name => [name, personKey(name) ? byKey.get(personKey(name)) : undefined])
+        .filter(([, url]) => url));
+};
+
+// La fiche contient-elle le bloc JSON-LD du film ? Sans lui, la page n'est pas une fiche lisible
+// (gabarit changé, page d'erreur servie en 200) et ne prouve pas l'absence de liens.
+export const hasLetterboxdFilmData = (html) => [...String(html ?? '').matchAll(LD_RE)]
+    .some(m => /"@type"\s*:\s*"Movie"/.test(m[1]));

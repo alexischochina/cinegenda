@@ -262,27 +262,7 @@ onBeforeUnmount(() => {
     gap: 1rem;
 
     > .seg {
-        display: flex;
-        gap: .2rem;
-        background: $color-surface-1;
-        border: 1px solid $color-border-2;
-        border-radius: 1rem;
-        padding: .3rem;
-
-        > .opt {
-            @include focusRing;
-            padding: .8rem 1.2rem;
-            border-radius: .8rem;
-            color: $color-text-muted;
-            font: $semi-bold 1.2rem/1 $font-body;
-            cursor: pointer;
-            transition: background-color .18s ease, color .18s ease;
-
-            &.-on {
-                background: $color-primary;
-                color: $color-white;
-            }
-        }
+        @include segmented;
     }
 
     > .card {

@@ -120,6 +120,81 @@
     }
 }
 
+// Bascule pilule à case cochée (`button role="switch"`) : `.box` > `.ico`, `.-on` quand elle est active.
+@mixin checkPill() {
+    display: flex;
+    align-items: center;
+    gap: .9rem;
+    padding: .9rem 1.4rem;
+    border-radius: 999px;
+    background: $color-surface-1;
+    border: 1px solid $color-border-3;
+    color: $color-text-dim;
+    font: $semi-bold 1.3rem/1 $font-body;
+    cursor: pointer;
+    transition: background-color .15s linear, border-color .15s linear, color .15s linear;
+    @include focusRing();
+
+    > .box {
+        flex: none;
+        width: 1.5rem;
+        height: 1.5rem;
+        display: grid;
+        place-items: center;
+        border-radius: 4px;
+        border: 1.5px solid $color-status-grey;
+        color: $color-white;
+
+        > .ico { width: 1rem; height: 1rem; }
+    }
+
+    &.-on {
+        background: rgba($color-primary, .12);
+        border-color: $color-primary;
+        color: $color-text;
+
+        > .box {
+            background: $color-primary;
+            border-color: $color-primary;
+        }
+    }
+
+    // Visible mais inerte : le retirer ferait sauter la mise en page.
+    &:disabled {
+        opacity: .45;
+        cursor: default;
+    }
+
+    @media (hover: hover) {
+        &:not(:disabled):hover { border-color: $color-primary; }
+    }
+}
+
+// Contrôle segmenté : un `.opt` par option, `.-on` sur l'active.
+@mixin segmented() {
+    display: flex;
+    gap: .2rem;
+    background: $color-surface-1;
+    border: 1px solid $color-border-2;
+    border-radius: 1rem;
+    padding: .3rem;
+
+    > .opt {
+        @include focusRing;
+        padding: .8rem 1.2rem;
+        border-radius: .8rem;
+        color: $color-text-muted;
+        font: $semi-bold 1.2rem/1 $font-body;
+        cursor: pointer;
+        transition: background-color .18s ease, color .18s ease;
+
+        &.-on {
+            background: $color-primary;
+            color: $color-white;
+        }
+    }
+}
+
 @function calcOnGrid($col_number) {
     @return calc(var(--width-grid-col) * $col_number + var(--grid-gap) * ($col_number - 1));
 }

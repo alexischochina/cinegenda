@@ -95,30 +95,10 @@ const pickKind = (value) => {
     align-items: center;
     gap: 1rem;
 
+    // Option active en rose et non violet, comme dans la vue Séances : le violet dit « événement »
+    // dans toute l'app, il ne peut pas dire aussi « option active » sur une page où tout en est un.
     > .seg {
-        display: flex;
-        gap: .2rem;
-        background: $color-surface-1;
-        border: 1px solid $color-border-2;
-        border-radius: 1rem;
-        padding: .3rem;
-
-        // Rose et non violet, comme dans la vue Séances : le violet dit « événement » dans toute
-        // l'app, il ne peut pas dire aussi « option active » sur une page où tout est un événement.
-        > .opt {
-            @include focusRing;
-            padding: .8rem 1.2rem;
-            border-radius: .8rem;
-            color: $color-text-muted;
-            font: $semi-bold 1.2rem/1 $font-body;
-            cursor: pointer;
-            transition: background-color .18s ease, color .18s ease;
-
-            &.-on {
-                background: $color-primary;
-                color: $color-white;
-            }
-        }
+        @include segmented;
     }
 }
 

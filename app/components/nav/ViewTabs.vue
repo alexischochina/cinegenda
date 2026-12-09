@@ -3,7 +3,7 @@
 // (layouts/default.vue).
 //
 // Le regroupement n'est pas décoratif : c'est lui qui décide du contenu du reste du rail (années +
-// statuts pour « Ma liste », cinémas favoris pour « À Paris »).
+// statuts pour « Ma liste », cinémas favoris pour « À Paris », rien pour « Découvrir »).
 //
 // Disposition `row` : une bande de pilules qui défile. C'est ce défilement qui rend le libellé aux
 // onglets — un segmented à colonnes égales ne laisse que ~57 px de texte par onglet sur 375 px, d'où
@@ -79,6 +79,12 @@ const GROUPS = computed(() => [
             },
         ],
     },
+    {
+        label: 'Découvrir',
+        tabs: [
+            { key: 'releases', mode: 'releases', icon: 'calendar', label: 'Les sorties', shortLabel: 'Sorties' },
+        ],
+    },
 ]);
 
 const TABS = computed(() => GROUPS.value.flatMap(g => g.tabs));
@@ -92,8 +98,8 @@ const onSelect = (tab) => tab.slug
     ? emit('select-shared-list', tab.slug)
     : emit('select-view', tab.mode);
 
-// Recentrage de l'onglet actif : les quatre pilules demandent ~470 px pour 375 px d'écran, donc
-// « Événements » démarre hors champ. Sans ça, arriver sur /evenements affiche une bande où aucun
+// Recentrage de l'onglet actif : les pilules débordent largement les 375 px d'écran, donc
+// « Événements » ou « Sorties » démarrent hors champ. Sans ça, arriver sur /evenements affiche une bande où aucun
 // élément ne paraît actif.
 const strip = ref(null);
 
@@ -108,8 +114,7 @@ const centerActive = (behavior) => {
 onMounted(() => centerActive('instant'));
 
 watch(() => props.viewMode, () => {
-    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    nextTick(() => centerActive(reduced ? 'instant' : 'smooth'));
+    nextTick(() => centerActive(isReduceMotion() ? 'instant' : 'smooth'));
 });
 </script>
 

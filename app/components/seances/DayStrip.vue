@@ -1,6 +1,7 @@
 <script setup>
-// Bande des 7 jours. Scroll horizontal natif + flèches, comme les autres bandes du projet
-// (`stripScroll` / `useHorizontalStrip`), pour que le comportement mobile soit identique partout.
+// Bande de jours (Séances, agenda des sorties). Scroll horizontal natif + flèches, comme les autres
+// bandes du projet (`stripScroll` / `useHorizontalStrip`), pour que le comportement mobile soit
+// identique partout.
 const props = defineProps({
     days: {
         type: Array,
@@ -9,6 +10,20 @@ const props = defineProps({
     activeIndex: {
         type: Number,
         default: 0,
+    },
+    label: {
+        type: String,
+        default: 'Choisir le jour',
+    },
+    // Bande longue : le jour actif peut naître hors champ (lien profond, « Revenir à cette semaine »).
+    centerActive: {
+        type: Boolean,
+        default: false,
+    },
+    // Bande longue : un seul arrêt de tabulation, les flèches parcourent les jours (barre d'outils).
+    roving: {
+        type: Boolean,
+        default: false,
     },
 });
 
@@ -21,21 +36,74 @@ const { stripEl, atStart, atEnd, nudge, updateEdges } = useHorizontalStrip(() =>
 const MONTHS_FR = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
 
 const dayLabel = (day) => {
+    if (day.spoken) return day.spoken;
     const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day.date ?? '');
     if (!parts) return day.dow;
     const spoken = `${Number(parts[3])} ${MONTHS_FR[Number(parts[2]) - 1]}`;
     return day.today ? `Aujourd'hui, ${spoken}` : spoken;
 };
+
+// Rectangles plutôt qu'`offsetLeft`, qui se mesure depuis le premier ancêtre positionné et non depuis la bande.
+const centerOnActive = (behavior) => {
+    const strip = stripEl.value;
+    const cell = strip?.querySelector('.cell.-active');
+    if (!cell) return;
+    const offset = cell.getBoundingClientRect().left - strip.getBoundingClientRect().left;
+    strip.scrollTo({ left: strip.scrollLeft + offset - (strip.clientWidth - cell.offsetWidth) / 2, behavior });
+};
+
+// Suivi de la date et non de l'index : des jours insérés avant le jour actif décalent son index.
+const activeDate = computed(() => props.days.find(day => day.index === props.activeIndex)?.date ?? null);
+
+onMounted(() => { if (props.centerActive) centerOnActive('instant'); });
+
+const recenter = () => centerOnActive(isReduceMotion() ? 'instant' : 'smooth');
+
+watch(activeDate, () => {
+    if (props.centerActive) nextTick(recenter);
+});
+
+defineExpose({ recenter });
+
+// Date qui porte l'arrêt de tabulation en mode `roving` : le jour choisi, puis celui où les flèches ont
+// mené le focus. Une date et non un index, pour que des jours arrivés en fond ne le déplacent pas.
+const focusDate = ref(activeDate.value);
+watch(activeDate, (date) => { focusDate.value = date; });
+
+// Aucun jour choisi (date hors bande) : le premier garde l'arrêt, la bande reste atteignable.
+const tabStop = computed(() => (props.days.some(d => d.date === focusDate.value) ? focusDate.value : props.days[0]?.date));
+const tabindexOf = (day) => (!props.roving ? undefined : day.date === tabStop.value ? 0 : -1);
+
+const KEY_STEPS = { ArrowLeft: -1, ArrowRight: 1 };
+
+const onKeydown = (event) => {
+    if (!props.roving || !props.days.length) return;
+    const last = props.days.length - 1;
+    const at = Math.max(0, props.days.findIndex(d => d.date === tabStop.value));
+    let next = null;
+    if (event.key in KEY_STEPS) next = Math.min(last, Math.max(0, at + KEY_STEPS[event.key]));
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = last;
+    if (next === null) return;
+    event.preventDefault();
+    focusDate.value = props.days[next].date;
+    nextTick(() => {
+        const cell = stripEl.value?.querySelectorAll('.cell')[next];
+        cell?.focus({ preventScroll: true });
+        cell?.scrollIntoView({ behavior: isReduceMotion() ? 'instant' : 'smooth', inline: 'nearest', block: 'nearest' });
+    });
+};
 </script>
 
 <template>
     <div class="seances-daystrip">
-        <div ref="stripEl" class="strip" role="group" aria-label="Choisir le jour"
-             @scroll.passive="updateEdges">
+        <div ref="stripEl" class="strip" :role="roving ? 'toolbar' : 'group'" :aria-label="label"
+             @scroll.passive="updateEdges" @keydown="onKeydown">
             <button v-for="day in days" :key="day.date" class="cell" type="button"
-                    :class="{ '-active': day.index === activeIndex }"
+                    :class="{ '-active': day.index === activeIndex, '-marked': day.marked }"
                     :aria-pressed="day.index === activeIndex" :aria-label="dayLabel(day)"
-                    @click="emit('select', day.index)">
+                    :tabindex="tabindexOf(day)"
+                    @click="focusDate = day.date; emit('select', day.index)">
                 <span class="dow" aria-hidden="true">{{ day.dow }}</span>
                 <span class="dd" aria-hidden="true">{{ day.dd }}</span>
                 <span class="mon" aria-hidden="true">{{ day.month }}</span>
@@ -96,6 +164,23 @@ const dayLabel = (day) => {
                 font: $normal .95rem/1 $font-body;
             }
 
+            // Repère discret (point + bordure) du jour de référence, quand un autre jour est choisi.
+            &.-marked:not(.-active) {
+                position: relative;
+                border-color: rgba($color-primary, .6);
+
+                &::after {
+                    content: '';
+                    position: absolute;
+                    top: .5rem;
+                    right: .5rem;
+                    width: .6rem;
+                    height: .6rem;
+                    border-radius: 50%;
+                    background: $color-primary;
+                }
+            }
+
             &.-active {
                 background: linear-gradient(145deg, $color-primary, $color-primary-warm);
                 border-color: transparent;
@@ -106,7 +191,8 @@ const dayLabel = (day) => {
             }
 
             @media (hover: hover) {
-                &:not(.-active):hover { border-color: $color-border-5; }
+                &:not(.-active, .-marked):hover { border-color: $color-border-5; }
+                &.-marked:not(.-active):hover { border-color: $color-primary; }
             }
         }
     }

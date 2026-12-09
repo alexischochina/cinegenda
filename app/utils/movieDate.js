@@ -16,7 +16,8 @@ export function yearOfMovie(m) {
     return d === null ? null : d.getFullYear()
 }
 
-const MONTHS_SHORT = ['JAN', 'FÉV', 'MAR', 'AVR', 'MAI', 'JUN', 'JUL', 'AOÛ', 'SEP', 'OCT', 'NOV', 'DÉC']
+export const MONTHS_SHORT = ['JAN', 'FÉV', 'MAR', 'AVR', 'MAI', 'JUN', 'JUL', 'AOÛ', 'SEP', 'OCT', 'NOV', 'DÉC']
+export const WEEKDAYS_SHORT = ['Dim', 'Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam']
 
 export function dayMonthShort(value) {
     if (value === null || value === undefined || value === '') return ''
@@ -46,6 +47,12 @@ export function effectiveReleaseDate(row) {
     return row?.manual_release_date
         ? toLocalIsoDay(row.manual_release_date)
         : (row?.release_date || null)
+}
+
+// La date TMDB d'un film peut-elle encore bouger ? Tout média, sans override manuel, sortie à venir
+// ou inconnue, et pas déjà revérifié aujourd'hui (`lastChecked`). Jours en `YYYY-MM-DD` local.
+export function needsDateRecheck(movie, today, lastChecked = null) {
+    return lastChecked !== today && !movie?.manual_release_date && (!movie?.release_date || movie.release_date > today)
 }
 
 // Une valeur d'`<input type="date">` est-elle une date complète, donc enregistrable ?

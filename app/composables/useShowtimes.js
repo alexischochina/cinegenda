@@ -147,7 +147,7 @@ export function useShowtimes() {
     };
 
     // Résout les identifiants Allociné manquants de `list` et les persiste. Même discipline que
-    // `recheckUpcomingCinema` : pool borné, un seul réassign de `movies.value` à la fin.
+    // `recheckUpcomingReleases` : pool borné, un seul réassign de `movies.value` à la fin.
     const resolveAllocineIds = async (list) => {
         const staleBefore = Date.now() - RESOLVE_RETRY_MS;
         const toResolve = list.filter(m =>

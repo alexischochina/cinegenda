@@ -9,7 +9,7 @@
 // robots.txt : `Disallow: /AjaxAction!` est un **préfixe** et ne couvre pas `/actusAjaxAction!…`, qui
 // est donc autorisé. Les horaires (`/AjaxAction!` tout court) sont fermés — on n'y touche pas.
 
-import { normalize } from './exhibitorText.js';
+import { normalize, decodeEntities } from './exhibitorText.js';
 
 const UGC_ORIGIN = 'https://www.ugc.fr';
 // ⚠️ User-Agent **honnête**, jamais une chaîne de navigateur — cf. `allocine.js`.
@@ -39,19 +39,6 @@ export const ugcSessionId = (url) => {
     return found ? found[1] : null;
 };
 
-// Entités HTML des libellés UGC. Table courte à dessein : ce sont des titres de rubrique produits par
-// leur CMS, pas du texte libre — on n'y croise que les accents français.
-const ENTITIES = {
-    eacute: 'é', egrave: 'è', ecirc: 'ê', agrave: 'à', acirc: 'â', ccedil: 'ç',
-    ocirc: 'ô', ucirc: 'û', ugrave: 'ù', icirc: 'î', iuml: 'ï', euml: 'ë',
-    amp: '&', quot: '"', apos: "'", nbsp: ' ', laquo: '«', raquo: '»',
-};
-
-const decode = (str) => String(str ?? '')
-    .replace(/&([a-z]+);/gi, (whole, name) => ENTITIES[name.toLowerCase()] ?? whole)
-    .replace(/\s+/g, ' ')
-    .trim();
-
 // Tuiles événement d'une page de salle → `{ sessionId, label }`. Découpage sur le marqueur de tuile
 // plutôt qu'un parseur d'arbre : un changement de gabarit fait rendre zéro tuile, donc le connecteur se
 // tait au lieu de mentir.
@@ -66,7 +53,7 @@ export const parseUgcTiles = (html) => {
         const sessionId = ugcSessionId(block);
         if (!tag || !sessionId) continue;
 
-        const label = decode(tag[1]);
+        const label = decodeEntities(tag[1]);
         // « UGC Aime » est une recommandation éditoriale posée sur des films ordinaires, pas un
         // événement. C'est le seul intrus observé, et il est fréquent.
         if (!label || normalize(label) === 'ugc aime') continue;

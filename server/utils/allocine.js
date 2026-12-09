@@ -51,7 +51,7 @@ export const normalizeTitle = (str) => String(str ?? '')
 
 // Part des mots communs entre deux titres, rapportée au plus long des deux. Tolère l'écart de
 // rédaction sans laisser passer un titre voisin mais différent.
-const titleSimilarity = (a, b) => {
+export const titleSimilarity = (a, b) => {
     const left = new Set(normalizeTitle(a).split(' ').filter(Boolean));
     const right = new Set(normalizeTitle(b).split(' ').filter(Boolean));
     if (!left.size || !right.size) return 0;
@@ -61,6 +61,10 @@ const titleSimilarity = (a, b) => {
     return shared / Math.max(left.size, right.size);
 };
 
+// Allociné répond 404 à tout `%2F` dans le chemin (« 15/18 ») ; une barre remplacée par un espace donne
+// les mêmes résultats.
+export const autocompletePath = (query) => encodeURIComponent(String(query ?? '').replace(/[\/\\]+/g, ' ').trim());
+
 // Moteur de recherche interne d'Allociné. C'est lui qui fait le travail flou (pluriels, casse,
 // diacritiques) ; on ne fait que trancher entre ses candidats.
 //
@@ -69,7 +73,7 @@ const titleSimilarity = (a, b) => {
 // un « pas trouvé » pour ne pas s'acharner, ce qui épinglait un film comme introuvable **pendant
 // 7 jours** alors qu'Allociné avait simplement eu un hoquet pendant l'unique requête.
 const fetchAutocomplete = async (query) => {
-    const url = `${ALLOCINE_ORIGIN}/_/autocomplete/${encodeURIComponent(query)}`;
+    const url = `${ALLOCINE_ORIGIN}/_/autocomplete/${autocompletePath(query)}`;
 
     try {
         const payload = await $fetch(url, {

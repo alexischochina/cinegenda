@@ -6,12 +6,17 @@
 //
 // Hors de la fonction pour que la partition soit lisible sans instancier le composable : le rail
 // gauche reçoit sa vue en prop et ne peut pas passer par le `computed` lié à la route.
-const YEARLESS_VIEWS = { seances: '/seances', events: '/evenements' }
+const YEARLESS_VIEWS = { seances: '/seances', events: '/evenements', releases: '/sorties' }
 
-// « Vues ville » (Séances, Événements) contre « vues de la liste » (Timeline, Stats) : les deux
-// familles n'ont pas le même contexte dans le rail ni le même en-tête mobile.
+// Les « vues ville » sont les seules hors année à montrer les cinémas favoris dans le rail :
+// l'agenda des sorties est national.
+const CITY_VIEWS = new Set(['seances', 'events'])
+
+// « Vues de la liste » (Timeline, Listes, Stats) contre vues hors année : les deux familles n'ont pas
+// le même contexte dans le rail ni le même en-tête mobile.
 export const isYearlessView = (mode) => Boolean(YEARLESS_VIEWS[mode])
 export const isLibraryView = (mode) => !isYearlessView(mode)
+export const isCityView = (mode) => CITY_VIEWS.has(mode)
 
 export function useCalendarNav() {
     const route = useRoute()
@@ -22,7 +27,7 @@ export function useCalendarNav() {
 
     const currentYear = new Date().getFullYear()
 
-    // `/seances` et `/evenements` vivent à la racine : sémantiquement juste (ces vues ne dépendent
+    // Les vues hors année vivent à la racine : sémantiquement juste (ces vues ne dépendent
     // d'aucune année), mais la route ne porte alors aucun param `year`. Sans mémoire, `selectedYear`
     // retomberait à null et le shell surlignerait « Sans date » dans le rail comme dans la pastille
     // mobile.
@@ -40,11 +45,12 @@ export function useCalendarNav() {
     )
 
     // Noms de route Nuxt : `year-timeline` / `year-mes-listes` / `year-stats` / `seances` / `evenements` /
-    // `year-listes-user`. Lecture explicite plutôt qu'un `endsWith` : deviner la vue par son suffixe est
+    // `sorties` / `year-listes-user`. Lecture explicite plutôt qu'un `endsWith` : deviner la vue par son suffixe est
     // un piège.
     const VIEW_BY_ROUTE = {
         seances: 'seances',
         evenements: 'events',
+        sorties: 'releases',
         'year-mes-listes': 'lists',
         'year-stats': 'stats',
         'year-listes-user': 'shared',
@@ -90,8 +96,8 @@ export function useCalendarNav() {
     const goToEvents = () => navigateTo('/evenements')
 
     // La même partition, liée à la route — pour les appelants sans `viewMode` sous la main.
-    const isCity = computed(() => isYearlessView(viewMode.value))
-    const isLibrary = computed(() => !isCity.value)
+    const isCity = computed(() => isCityView(viewMode.value))
+    const isLibrary = computed(() => isLibraryView(viewMode.value))
 
     // Le chemin d'une vue de la liste. ⚠️ Une vue n'est pas toujours son segment d'URL : `shared` vit
     // sous `/[year]/listes/[user]`, `lists` sous `/[year]/mes-listes` (`listes` est pris). C'est ici, et

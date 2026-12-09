@@ -5,7 +5,8 @@ import { useMediaQuery } from '@vueuse/core';
 
 // Rail gauche desktop : titre, navigation groupée, puis un bloc de contexte qui dépend de la vue.
 // Années + statuts ne servent qu'à Timeline / Stats ; sur Séances / Événements ils ne pilotaient
-// rien et laissaient croire à un filtre année. Ces deux vues montrent les cinémas favoris à la place.
+// rien et laissaient croire à un filtre année. Ces deux vues montrent les cinémas favoris à la place ;
+// l'agenda des sorties, national, ni l'un ni l'autre.
 const props = defineProps({
     years: {
         type: Array,
@@ -28,9 +29,9 @@ const props = defineProps({
 
 const emits = defineEmits(['select-year', 'select-view', 'select-shared-list']);
 
-// La règle vient de `useCalendarNav` (dérivée de `YEARLESS_VIEWS`), pas d'une liste réécrite ici.
+// La règle vient de `useCalendarNav` (`YEARLESS_VIEWS`, `CITY_VIEWS`), pas d'une liste réécrite ici.
 const isLibrary = computed(() => isLibraryView(props.viewMode));
-const isCity = computed(() => isYearlessView(props.viewMode));
+const isCity = computed(() => isCityView(props.viewMode));
 
 const isActive = (y) => y.year === props.activeYear;
 
@@ -73,7 +74,7 @@ const showsArrondissement = computed(() => cityInfo.value.groupsByArrondissement
                      @select-view="emits('select-view', $event)"
                      @select-shared-list="emits('select-shared-list', $event)" />
 
-        <div class="divider" />
+        <div v-if="isLibrary || isCity" class="divider" />
 
         <template v-if="isLibrary">
             <div class="block">

@@ -7,8 +7,6 @@
 // `seancesToday`), c'est le même état qu'avant l'extraction.
 
 const DAYS_AHEAD = SEANCES_HORIZON_DAYS;
-const DAY_NAMES = ['Dim', 'Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam'];
-const MSHORT = ['JAN', 'FÉV', 'MAR', 'AVR', 'MAI', 'JUN', 'JUL', 'AOÛ', 'SEP', 'OCT', 'NOV', 'DÉC'];
 
 const pad = (n) => String(n).padStart(2, '0');
 
@@ -32,9 +30,9 @@ export function useSeanceDays() {
             return {
                 index: i,
                 date: `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`,
-                dow: i === 0 ? 'Auj.' : DAY_NAMES[day.getDay()],
+                dow: i === 0 ? 'Auj.' : WEEKDAYS_SHORT[day.getDay()],
                 dd: pad(day.getDate()),
-                month: MSHORT[day.getMonth()],
+                month: MONTHS_SHORT[day.getMonth()],
                 today: i === 0,
             };
         });

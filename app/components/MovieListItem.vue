@@ -148,7 +148,7 @@ const subFallback = computed(() => {
                 <button v-if="props.prio && !props.shared" ref="starBtn" type="button" class="star"
                         :aria-label="`Retirer « ${props.title} » des prios`" title="Retirer des prios"
                         @click="onStarClick"><PrioStar class="ico" /></button>
-                <a :href="`https://letterboxd.com/tmdb/${props.movieId}/`" target="_blank" rel="noopener" class="title">{{ props.title }}</a>
+                <a :href="letterboxdFilmUrl(props.movieId)" target="_blank" rel="noopener" class="title">{{ props.title }}<span class="sr"> (nouvel onglet)</span></a>
                 <span v-if="isInTheaters" class="badge">En salle</span>
             </div>
             <div class="sub">
@@ -302,6 +302,8 @@ const subFallback = computed(() => {
         overflow: hidden;
         text-overflow: ellipsis;
         transition: color .2s linear;
+
+        > .sr { @include srOnly; }
 
         @media (hover: hover) {
             &:hover { color: $color-primary-light; }

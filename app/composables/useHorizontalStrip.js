@@ -31,8 +31,7 @@ export function useHorizontalStrip(count, { cellSelector = '.cell', step = 3 } =
         const cell = el.querySelector(cellSelector);
         const gap = parseFloat(getComputedStyle(el).columnGap) || 0;
         const amount = cell ? (cell.offsetWidth + gap) * step : el.clientWidth;
-        const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-        el.scrollBy({ left: dir * amount, behavior: reduced ? 'auto' : 'smooth' });
+        el.scrollBy({ left: dir * amount, behavior: scrollBehavior() });
     };
 
     onMounted(() => {

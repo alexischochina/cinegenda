@@ -30,6 +30,19 @@ export const fold = (str) => {
 // n'est pas alphanumérique réduit à un espace.
 export const normalize = (str) => fold(str).out.replace(/\s+/g, ' ').trim();
 
+// Entités des pages d'exploitants et d'Allociné : accents français et quelques signes, plus le numérique (`&#039;`).
+const LABEL_ENTITIES = {
+    eacute: 'é', egrave: 'è', ecirc: 'ê', agrave: 'à', acirc: 'â', ccedil: 'ç',
+    ocirc: 'ô', ucirc: 'û', ugrave: 'ù', icirc: 'î', iuml: 'ï', euml: 'ë',
+    amp: '&', quot: '"', apos: "'", nbsp: ' ', laquo: '«', raquo: '»',
+};
+
+export const decodeEntities = (str) => String(str ?? '')
+    .replace(/&#(\d+);/g, (whole, code) => (Number(code) <= 0x10FFFF ? String.fromCodePoint(Number(code)) : whole))
+    .replace(/&([a-z]+);/gi, (whole, name) => LABEL_ENTITIES[name.toLowerCase()] ?? whole)
+    .replace(/\s+/g, ' ')
+    .trim();
+
 export const escapeRe = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // Longueur au-delà de laquelle un libellé n'informe plus : il remplit. La fiche complète reste à un

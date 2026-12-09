@@ -23,7 +23,6 @@
 // existe déjà pour ça et le workflow s'en sert pour `far`. Allonger `FRESH_NEAR` / `FRESH_FAR` pour
 // se donner de l'air rouvrirait la fenêtre froide que tout ce fichier existe pour fermer.
 
-import { createHash, timingSafeEqual } from 'node:crypto';
 import { serverSupabaseServiceRole } from '#supabase/server';
 
 const HOUR = 60 * 60 * 1000;
@@ -47,13 +46,6 @@ const CONCURRENCY = 4;      // borne le volume sortant vers Allociné, comme cô
 // rien ne change à Paris, et la troncature — silencieuse par nature, elle ne fait qu'un `warn` —
 // aurait laissé des journées froides. Une ville n'emprunte pas le budget d'une autre.
 const MAX_FETCHES_PER_CITY_DAY = 60;
-
-// ⚠️ Comparaison des **empreintes** et non des valeurs : `timingSafeEqual` exige des longueurs égales
-// et lève sinon, ce qui imposait une sortie anticipée sur la longueur — donc une fuite par le canal
-// que cette fonction est censée fermer. Deux SHA-256 font 32 octets, la branche disparaît.
-const digest = (value) => createHash('sha256').update(String(value ?? ''), 'utf8').digest();
-
-const secretMatches = (given, expected) => timingSafeEqual(digest(given), digest(expected));
 
 // Date de sortie **effective** : l'override manuel gagne sur la date TMDB. Sans ça, un film redaté à la
 // main serait balayé par la vue Événements et jamais préchauffé. La ligne est remaniée comme le fait
@@ -88,18 +80,8 @@ export default defineEventHandler(async (event) => {
     // fonction. 20/min couvre la salve légitime de cinq appels (`far` découpé par journée).
     rateLimit(event, { max: 20 });
 
-    const secret = useRuntimeConfig(event).cronSecret;
-
     // Fermé par défaut : une route qui sort sur le réseau ne s'ouvre pas faute de configuration.
-    if (!secret) {
-        console.error('[cron] NUXT_CRON_SECRET absent — préchauffage désactivé.');
-        throw createError({ statusCode: 503, statusMessage: 'Cron not configured' });
-    }
-
-    const given = String(getRequestHeader(event, 'authorization') ?? '').replace(/^Bearer\s+/i, '');
-    if (!secretMatches(given, secret)) {
-        throw createError({ statusCode: 401, statusMessage: 'Unauthorized' });
-    }
+    assertCronSecret(event);
 
     const { scope = 'near', days } = getQuery(event);
     const plan = SCOPES[String(scope)];

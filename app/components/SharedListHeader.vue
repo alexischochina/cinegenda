@@ -113,53 +113,7 @@ defineEmits(['toggle-missing']);
 
     > .toggle {
         flex: none;
-        display: flex;
-        align-items: center;
-        gap: .9rem;
-        padding: .9rem 1.4rem;
-        border-radius: 999px;
-        background: $color-surface-1;
-        border: 1px solid $color-border-3;
-        color: $color-text-dim;
-        font: $semi-bold 1.3rem/1 $font-body;
-        white-space: nowrap;
-        cursor: pointer;
-        transition: background-color .15s linear, border-color .15s linear, color .15s linear;
-        @include focusRing();
-
-        > .box {
-            flex: none;
-            width: 1.5rem;
-            height: 1.5rem;
-            display: grid;
-            place-items: center;
-            border-radius: 4px;
-            border: 1.5px solid $color-status-grey;
-            color: $color-white;
-
-            > .ico { width: 1rem; height: 1rem; }
-        }
-
-        &.-on {
-            background: rgba($color-primary, .12);
-            border-color: $color-primary;
-            color: $color-text;
-
-            > .box {
-                background: $color-primary;
-                border-color: $color-primary;
-            }
-        }
-
-        // Visible mais inerte : le retirer ferait sauter la mise en page.
-        &:disabled {
-            opacity: .45;
-            cursor: default;
-        }
-
-        @media (hover: hover) {
-            &:not(:disabled):hover { border-color: $color-primary; }
-        }
+        @include checkPill;
     }
 }
 

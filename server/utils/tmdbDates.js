@@ -10,24 +10,37 @@ export const formatDate = (fullDate) => {
     return `${year}-${month.toString().padStart(2, '0')}-${day.toString().padStart(2, '0')}`;
 };
 
-// type 3 = sortie théâtrale ; sinon on retient les notes CNC / Netflix / Amazon / Disney+.
+// ⚠️ Copie de `platformOfNote` et `hasOtherFrenchDigitalRelease` (shared/utils/releaseRules.js) : un
+// import relatif casse le bundle Nitro de dev, et le script de backfill n'a pas l'auto-import. Les tests
+// de la famille 26 vérifient que les deux copies rendent la même chose.
+const PLATFORM_NOTE = /^(netflix|(amazon )?prime vid[eé]o|disney\+|disney plus)$/i;
+const isOtherDigitalNote = (date) => (date.type === 4 || date.type === 5)
+    && String(date.note ?? '').trim() !== '' && !PLATFORM_NOTE.test(String(date.note).trim());
+
+// type 3 = sortie théâtrale ; sinon les notes CNC / plateformes / vides, festivals (type 1) exclus ; à
+// défaut, la date US « Netflix » (Netflix sort ses films partout le même jour), sauf sortie FR en salle
+// ou sur un autre canal numérique — même règle que `directStreamingRelease` dans l'agenda.
 export const resolveFrenchReleaseDate = (releaseDates) => {
-    let frenchDates = null;
+    const datesOf = (country) => releaseDates?.results?.find(r => r.iso_3166_1 === country)?.release_dates;
+    const frenchDates = datesOf('FR') ?? [];
     let frenchDate = '';
 
-    releaseDates?.results?.forEach((lang) => {
-        if (lang.iso_3166_1 === 'FR') frenchDates = lang.release_dates;
-    });
-
-    const theatrical = frenchDates?.find(d => d.type === 3);
+    const theatrical = frenchDates.find(d => d.type === 3);
     if (theatrical) {
         frenchDate = theatrical.release_date;
     } else {
-        frenchDates?.forEach((date) => {
-            if (date.note === '' || /CNC/i.test(date.note) || date.note === 'Netflix' || date.note === 'Amazon' || date.note === 'Disney+') {
+        frenchDates.forEach((date) => {
+            if (date.type === 1) return;
+            const note = String(date.note ?? '').trim();
+            // « Amazon » seul date bien une sortie française, même si l'agenda n'en tire pas de plateforme.
+            if (note === '' || /CNC/i.test(note) || /^amazon$/i.test(note) || PLATFORM_NOTE.test(note)) {
                 frenchDate = date.release_date;
             }
         });
+    }
+    const blocksUsFallback = frenchDates.some(d => d.type === 2 || d.type === 3 || isOtherDigitalNote(d));
+    if (!frenchDate && !blocksUsFallback) {
+        frenchDate = datesOf('US')?.find(d => d.type === 4 && String(d.note ?? '').trim().toLowerCase() === 'netflix')?.release_date ?? '';
     }
 
     return frenchDate ? formatDate(frenchDate) : null;

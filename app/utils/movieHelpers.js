@@ -12,7 +12,9 @@ export const today = () => {
 export const yearOf = (ds) => { const x = new Date(ds); return isNaN(x) ? null : x.getFullYear(); };
 
 // URL d'affiche TMDB (w185) validée contre injection, ou null si chemin absent/suspect.
-export const posterUrl = (path) => /^\/[\w./-]+$/.test(path || '') ? `https://image.tmdb.org/t/p/w185${path}` : null;
+export const posterUrl = (path, size = 'w185') => /^\/[\w./-]+$/.test(path || '') ? `https://image.tmdb.org/t/p/${size}${path}` : null;
+
+export const letterboxdFilmUrl = (movieId) => `https://letterboxd.com/tmdb/${movieId}/`;
 
 // Lettres que NFD ne décompose pas — la barre ou la ligature fait partie du glyphe — mais que
 // Letterboxd translittère : sans elles, `andre-vredal` et `levan-ak-n`.

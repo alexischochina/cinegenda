@@ -1,0 +1,91 @@
+# Préchauffage de l'agenda des sorties — appelle `/api/cron/releases` pour que `/sorties` lise un cache
+# déjà chaud. Mêmes réglages de dépôt que `warm-showtimes.yml` (SITE_URL, CRON_SECRET, bypass optionnel).
+#
+# ⚠️ Les crons valent `RELEASES_CRON_EVERY` (12 h proche, 24 h lointain) dans
+# `shared/utils/releaseRules.js`, plus courts que les TTL (13 h proche, 3 jours lointain).
+# Les tranches de semaines ci-dessous sont écrites en dur : elles changent avec les périmètres.
+
+name: Préchauffage de l'agenda des sorties
+
+on:
+  schedule:
+    # `near` — semaines −1 → +8, toutes les 12 h pile (`everyMs` = 12 h).
+    - cron: '15 5,17 * * *'
+    # `far` — semaines +9 → +52, une fois par jour (`everyMs` = 24 h).
+    - cron: '45 3 * * *'
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: 'Périmètre à préchauffer'
+        required: true
+        default: near
+        type: choice
+        options: [near, far]
+
+concurrency:
+  group: warm-releases
+  cancel-in-progress: false
+
+jobs:
+  warm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Choisir le périmètre
+        id: scope
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+          EVENT_NAME: ${{ github.event_name }}
+          SCOPE_INPUT: ${{ inputs.scope }}
+        run: |
+          set -euo pipefail
+          # Discriminé sur la minute du cron, comme warm-showtimes.yml.
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "value=$SCOPE_INPUT" >> "$GITHUB_OUTPUT"
+          elif [ "${SCHEDULE%% *}" = "45" ]; then
+            echo "value=far" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=near" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Préchauffer
+        env:
+          SITE_URL: ${{ vars.SITE_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          VERCEL_BYPASS: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+          SCOPE: ${{ steps.scope.outputs.value }}
+        run: |
+          set -euo pipefail
+          : "${SITE_URL:?SITE_URL manquant — Settings → Variables → Actions}"
+          : "${CRON_SECRET:?CRON_SECRET manquant — Settings → Secrets → Actions}"
+
+          BYPASS=()
+          if [ -n "${VERCEL_BYPASS:-}" ]; then
+            BYPASS=(-H "x-vercel-protection-bypass: ${VERCEL_BYPASS}")
+          fi
+
+          # Tranches de semaines (décalages), pour tenir dans la durée maximale d'une fonction.
+          if [ "${SCOPE}" = "far" ]; then
+            SLICES="$(seq -s, 9 19) $(seq -s, 20 30) $(seq -s, 31 41) $(seq -s, 42 52)"
+          else
+            SLICES="-1,0,1,2 $(seq -s, 3 8)"
+          fi
+
+          warm() {
+            status=0
+            curl --fail-with-body -sS --max-time 300 \
+              -H "Authorization: Bearer ${CRON_SECRET}" ${BYPASS[@]+"${BYPASS[@]}"} "$1" || status=$?
+            echo
+            return "${status}"
+          }
+
+          fails=0
+          for weeks in ${SLICES}; do
+            warm "${SITE_URL%/}/api/cron/releases?scope=${SCOPE}&weeks=${weeks}" \
+              || { echo "::error::Préchauffage échoué pour les semaines ${weeks} (périmètre ${SCOPE})"; fails=$((fails + 1)); }
+          done
+
+          if [ "${fails}" -ne 0 ]; then
+            echo "::error::${fails} tranche(s) en échec."
+            exit 1
+          fi

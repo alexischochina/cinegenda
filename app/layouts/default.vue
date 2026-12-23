@@ -186,7 +186,8 @@ onBeforeUnmount(() => {
     display: flex;
     height: 100dvh;
     min-height: 0;
-    overflow: hidden;
+    overflow: hidden; // repli Safari < 16
+    overflow: clip; // jamais défilable, même par script (`hidden` l'est) : aucun scrollIntoView ne décale le shell
 
     .shell-main {
         position: relative; // ancre le crossfade (vue sortante en position absolute)

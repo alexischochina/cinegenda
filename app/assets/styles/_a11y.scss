@@ -29,6 +29,9 @@
 // qui le retireraient aussi de l'arbre d'accessibilité et le rendraient donc muet pour tout le monde.
 @mixin srOnly {
     position: absolute;
+    // Coin du bloc conteneur, sinon il fuit hors des scrollers ; focusable, il lui faut un parent positionné.
+    top: 0;
+    left: 0;
     width: 1px;
     height: 1px;
     padding: 0;

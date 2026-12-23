@@ -136,6 +136,7 @@ async function register() {
                 gap: 1rem;
 
                 > .choice {
+                    position: relative; // ancre le radio masqué : sans lui, son focus fait remonter la page
                     display: block;
                     padding: 1.6rem;
                     background-color: $color-surface-1;
